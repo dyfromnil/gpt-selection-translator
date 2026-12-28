@@ -1,0 +1,60 @@
+{
+  "manifest_version": 3,
+  "minimum_chrome_version": "114",
+  "name": "GPT 划词翻译",
+  "short_name": "划词翻译",
+  "version": "1.1.0",
+  "description": "选中英文，点一下「译」，在原文旁阅读中文。通过本机 Codex 使用你的 ChatGPT 账号，支持单词、句子和段落。",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2URbsLse9N5a86Vfo7xDsW9/Mdf1ZEAMagKZ/koCQEnnkhe8/2EkIJapw0MdVGk0WFO44I158bobwAn28G1K0rWnOupt9+51Ky1dBYgDXzaw+ZEwENSt+YykqSjf+ec72E2ctB8mGtEUbADl6X2cL7Jo84hNdDXD3Ik1gMXt6kcSaqy/cQ2Iu7hGWfTQF0M5vHKSOxsh+TaXRM4hd5h/8tWn2O6gr5bQOjcK+qLQfAJNQ5fefWUhybuzPX8e+Qs7RWDlBZX3do+/nul7XL7buIsAnF8I1aE6Xf9pHl4opsIagRbIuOilVT8pe2czQROESBZo+3vFVf+tTaOjA+MC0wIDAQAB",
+  "permissions": [
+    "storage",
+    "nativeMessaging",
+    "activeTab",
+    "scripting"
+  ],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "GPT 划词翻译",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ],
+  "commands": {
+    "translate-selection": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+Y",
+        "mac": "Command+Shift+Y"
+      },
+      "description": "翻译网页中选中的英文"
+    }
+  }
+}

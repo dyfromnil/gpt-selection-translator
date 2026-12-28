@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "properties": {
+    "translation": {"type": "string"},
+    "note": {"type": "string"}
+  },
+  "required": ["translation", "note"],
+  "additionalProperties": false
+}
