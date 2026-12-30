@@ -24,6 +24,11 @@ TURN_SECONDS = 90
 CLEANUP_SECONDS = 2
 MAX_LINE = 4 * 1024 * 1024
 EVENTS = {'item/completed', 'turn/completed', 'error', 'model/rerouted', 'thread/closed'}
+TARGET_INSTRUCTIONS = {
+    None: '本次任务自动判断目标语言。',
+    'en': '本次任务指定译成英文，target 填 en。',
+    'zh': '本次任务指定译成简体中文，target 填 zh。',
+}
 
 
 def _failure(error):
@@ -224,15 +229,23 @@ class Resident:
             params['cursor'] = cursor
         raise ResidentError('未能读取完整的 Codex 模型列表，请重试。')
 
-    def translate(self, text, model, effort, cancel):
+    def translate(self, text, model, effort, cancel, target=None):
         if cancel.is_set():
             raise ResidentError(CANCELLED)
+        # Only trusted constants enter instructions. Selection text stays in turn/start.
+        instructions = self._instructions + '\n' + TARGET_INSTRUCTIONS[target]
+        schema = self._schema
+        if target is not None:
+            # Constrain explicit directions without changing other in-flight requests.
+            props = schema['properties']
+            language = dict(props['target'], enum=[target])
+            schema = dict(schema, properties=dict(props, target=language))
         deadline = time.monotonic() + TURN_SECONDS
         info = self._rpc('thread/start', {
             'ephemeral': True, 'isolatedDynamicTools': True, 'dynamicTools': [],
             'approvalPolicy': 'never', 'sandbox': 'read-only', 'environments': [],
             'model': model, 'modelProvider': 'openai', 'allowProviderModelFallback': False,
-            'cwd': self._work.name, 'baseInstructions': self._instructions,
+            'cwd': self._work.name, 'baseInstructions': instructions,
             'developerInstructions': '', 'serviceTier': 'default',
             'config': {'model_reasoning_effort': effort, 'web_search': 'disabled',
                        'project_doc_max_bytes': 0},
@@ -262,7 +275,7 @@ class Resident:
                 'threadId': tid, 'effort': effort, 'approvalPolicy': 'never',
                 'input': [{'type': 'text', 'text': json.dumps({'text': text}, ensure_ascii=False),
                            'text_elements': []}],
-                'outputSchema': self._schema,
+                'outputSchema': schema,
             }, min(deadline, time.monotonic() + 12))
             turn = result.get('turn')
             turn_id = turn.get('id') if isinstance(turn, dict) else None

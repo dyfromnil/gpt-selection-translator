@@ -51,6 +51,11 @@
     }
     header { padding: 10px 10px 6px 16px; font-size: 13px; font-weight: 650 }
     header svg { color: var(--accent) }
+    .heading { display: flex; align-items: center; gap: 3px 8px; flex-wrap: wrap; min-width: 0 }
+    .target {
+      color: var(--accent); background: var(--wash); padding: 1px 6px;
+      font-size: 12px; font-weight: 500; border-radius: 6px;
+    }
     .close { width: 28px; height: 28px; margin-left: auto; color: var(--muted) }
     .close svg { color: inherit }
     section {
@@ -81,6 +86,7 @@
     @media (prefers-reduced-motion: reduce) { .waiting::before { animation: none } }
     footer { padding: 9px 12px; border-top: 1px solid var(--line); justify-content: flex-end; flex-wrap: wrap }
     footer button { height: 30px; padding: 0 10px; font-size: 13px; color: var(--sub); font-weight: 500 }
+    .retarget { margin-right: auto; padding: 0 6px; color: var(--accent) }
     .copy { color: var(--accent); background: var(--wash) }
     .copy:hover { background: var(--wash); box-shadow: inset 0 0 0 1px var(--accent) }
   `;
@@ -173,9 +179,15 @@
     }
     if (!range.commonAncestorContainer.isConnected) return;
     const text = sel.toString().trim();
-    if (!/[A-Za-z]/.test(text)) return;
+    // Match the helper's script ranges. Mixed selections are sent unchanged
+    // so Codex can choose the direction using the meaning of the whole passage.
+    const english = /[A-Za-zＡ-Ｚａ-ｚ]/.test(text);
+    const chinese = /[〇\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\u{20000}-\u{2FA1F}\u{30000}-\u{3347F}]/u.test(text);
+    if (!english && !chinese) return;
+    const mixed = english && chinese;
+    const label = mixed ? '自动判断中英翻译方向' : english ? '翻译成中文' : '翻译成英文';
     const backward = sel.focusNode === range.startContainer && sel.focusOffset === range.startOffset;
-    return { text, range: range.cloneRange(), backward };
+    return { text, range: range.cloneRange(), backward, mixed, label };
   }
 
   function reposition() {
@@ -264,7 +276,7 @@
     }
     const state = mount(sel);
     if (immediate) return translate(state);
-    const trigger = button('trigger', '翻译成中文', event => translate(state, event.detail === 0));
+    const trigger = button('trigger', sel.label, event => translate(state, event.detail === 0));
     trigger.append('译', icon('sparkle', 12));
     state.ui.append(trigger);
     position();
@@ -292,7 +304,7 @@
     setTimeout(() => { label.textContent = '复制译文'; }, 1800);
   }
 
-  async function translate(state, keyboard = false) {
+  async function translate(state, keyboard = false, target) {
     if (state !== view || state.requestId || !live()) return;
     const { text } = state.selection;
     const tooLong = text.length > limit;
@@ -300,9 +312,10 @@
     card.setAttribute('role', 'dialog');
     card.setAttribute('aria-label', 'GPT 划词翻译');
     const header = element('header');
+    const heading = element('span', 'heading', 'GPT 划词翻译');
     const dismiss = button('close', '关闭翻译 (Esc)', close);
     dismiss.append(icon('close'));
-    header.append(icon('sparkle', 17), 'GPT 划词翻译', dismiss);
+    header.append(icon('sparkle', 17), heading, dismiss);
     const body = element('section');
     const source = element('div', 'source', tooLong ? text.slice(0, 120) + '…' : text);
     source.dir = 'auto';
@@ -328,25 +341,39 @@
     state.requestId = requestId;
     let response;
     try {
-      response = await chrome.runtime.sendMessage({ type: 'translate', requestId, text });
+      const packet = { type: 'translate', requestId, text };
+      if (target) packet.target = target;
+      response = await chrome.runtime.sendMessage(packet);
     } catch {}
     if (state !== view || state.requestId !== requestId) return;
     state.requestId = null;
     const footer = element('footer');
-    const retry = button('retry', '重新翻译', event => translate(state, event.detail === 0));
+    const retry = button('retry', '重新翻译', event => translate(state, event.detail === 0, target));
     retry.append(icon('refresh'), '重新翻译');
-    footer.append(retry);
     if (response?.ok && response.translation) {
       result.className = 'result';
       result.textContent = response.translation;
+      if (response.target === 'en' || response.target === 'zh') {
+        const toEnglish = response.target === 'en';
+        result.lang = toEnglish ? 'en' : 'zh-CN';
+        heading.append(element('span', 'target', toEnglish ? '译为英文' : '译为中文'));
+        if (state.selection.mixed) {
+          const title = toEnglish ? '改译成中文' : '改译成英文';
+          const retarget = button('retarget', title, event =>
+            translate(state, event.detail === 0, toEnglish ? 'zh' : 'en'));
+          retarget.textContent = title;
+          footer.append(retarget);
+        }
+      }
       if (response.note) body.append(element('div', 'extra', response.note));
       const label = element('span', '', '复制译文');
       const copyBtn = button('copy', '复制译文', () => copy(response.translation, label));
       copyBtn.append(icon('copy'), label);
-      footer.append(copyBtn);
+      footer.append(retry, copyBtn);
     } else {
       result.className = 'result error';
       result.textContent = response?.error || '暂时无法连接翻译扩展，请刷新页面后重试。';
+      footer.append(retry);
     }
     card.append(footer);
     reposition();

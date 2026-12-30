@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>GPT 划词翻译 · 试读</title>
@@ -14,13 +14,19 @@ p{margin:0;color:var(--quiet);font-size:16px}
 article{border-top:1px solid var(--line);margin-top:32px;padding-top:24px}
 small{font-size:13px;letter-spacing:1px;color:var(--accent);font-weight:600}
 blockquote{margin:10px 0 0;font:23px/1.6 Georgia,serif}
+blockquote:lang(zh){font-family:inherit;font-size:21px}
 input{width:90%;max-width:380px;font-size:15px;background:none;color:var(--quiet);padding:10px;border:1px solid var(--line);border-radius:6px}
 </style>
 <header><b>译</b>GPT 划词翻译</header>
-<h1>选一段英文，点一下「译」</h1>
+<h1>选一段中文或英文，点一下「译」</h1>
 <p>也可以在选中后按 ⌘ ⇧ Y 或 Ctrl + Shift + Y。按 Esc 或点空白处收起译文。</p>
-<article><small>01　句子</small><blockquote>The best way to predict the future is to create it.</blockquote></article>
-<article><small>02　单词</small><blockquote>sophisticated</blockquote></article>
-<article><small>03　段落</small><blockquote>The tide went out at dawn, leaving a trail of shells on the sand. By the time we returned, the sea had covered our footprints.</blockquote></article>
-<article><small>04　输入框不触发翻译</small><br><br><input value="Please leave this text alone." aria-label="Example input"></article>
+<article><small>01　英文句子 → 简体中文</small><blockquote lang="en">The best way to predict the future is to create it.</blockquote></article>
+<article><small>02　英文单词 → 简体中文</small><blockquote lang="en">sophisticated</blockquote></article>
+<article><small>03　英文段落 → 简体中文</small><blockquote lang="en">The tide went out at dawn, leaving a trail of shells on the sand. By the time we returned, the sea had covered our footprints.</blockquote></article>
+<article><small>04　简体中文 → 英文</small><blockquote>图书馆今天提前两小时闭馆。</blockquote></article>
+<article><small>05　繁体中文 → 英文</small><blockquote lang="zh-Hant">這班列車會在下一站停靠三分鐘。</blockquote></article>
+<article><small>06　混合句，以中文为主 → 英文</small><blockquote>请在周五前把 meeting notes 发给 Maya。</blockquote></article>
+<article><small>07　混合句，以英文为主 → 简体中文</small><blockquote lang="en">Please send the 会议纪要 to Maya by Friday.</blockquote></article>
+<p>试读混合句时，请选中整句。译文出现后可以改译成另一种语言，每次改译都会重新发送原文并消耗 Codex 额度。</p>
+<article><small>08　输入框不触发翻译</small><br><br><input lang="en" value="Please leave this text alone." aria-label="Example input"></article>
 </html>

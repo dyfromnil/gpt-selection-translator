@@ -34,7 +34,10 @@ CANDIDATES = (
     '/opt/homebrew/bin/codex', '/usr/local/bin/codex',
 )
 LOGIN_ERROR = '请先在本机用 ChatGPT 账号登录 Codex，再重试。'
-INVALID = '请重新选择要翻译的英文。'
+INVALID = '请选中中文、英文或中英混合的文字。'
+# Match the selection filter in extension/content.js, including supplementary Han.
+HAN = re.compile(r'[〇\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f\U00030000-\U0003347f]')
+LATIN = re.compile(r'[A-Za-zＡ-Ｚａ-ｚ]')
 FAILED = '暂时没有收到译文，请稍后再试。'
 BAD_RUNTIME = '本机程序路径无效或已变更，请重新运行安装程序。'
 DISABLED_FEATURES = (
@@ -82,10 +85,12 @@ def encode_message(data):
 def validate(request):
     if request in ({'type': 'status'}, {'type': 'models'}):
         return None
-    if (request.get('type') != 'translate' or
-            set(request) not in ({'type', 'text'}, {'type', 'text', 'model'})):
+    if (request.get('type') != 'translate' or 'text' not in request or
+            set(request) - {'type', 'text', 'model', 'target'}):
         raise UserError(INVALID)
     if 'model' in request and not valid_id(request['model']):
+        raise UserError(INVALID)
+    if 'target' in request and request['target'] not in ('en', 'zh'):
         raise UserError(INVALID)
     value = request['text']
     if not isinstance(value, str) or not value.strip() or '\0' in value:
@@ -96,6 +101,16 @@ def validate(request):
     except UnicodeError:
         raise UserError(INVALID) from None
     return value.strip()
+
+
+def target_for(text, requested=None):
+    """Use the same turn for deciding mixed-language direction and translating."""
+    han, latin = HAN.search(text), LATIN.search(text)
+    if han and latin:
+        return requested  # No override on the first click. Codex decides from context.
+    if requested is not None or not (han or latin):
+        raise UserError(INVALID)
+    return 'en' if han else 'zh'
 
 
 def executable(path, name):
@@ -163,19 +178,22 @@ def environment(path=None):
     return env
 
 
-def parse_result(out):
+def parse_result(out, expected=None):
     try:
         parsed = json.loads(out)
-        if not isinstance(parsed, dict) or set(parsed) != {'translation', 'note'}:
+        if not isinstance(parsed, dict) or set(parsed) != {'target', 'translation', 'note'}:
             raise ValueError()
         if not all(isinstance(s, str) for s in parsed.values()):
+            raise ValueError()
+        target = parsed['target']
+        if target not in ('zh', 'en') or (expected is not None and target != expected):
             raise ValueError()
         translation = parsed['translation'].strip()
         note = parsed['note'].strip()
         if not translation or len(translation) > 24000 or len(note) > 2000:
             raise ValueError()
         (translation + note).encode('utf-8')
-        return {'ok': True, 'translation': translation, 'note': note}
+        return {'ok': True, 'target': target, 'translation': translation, 'note': note}
     except (ValueError, RecursionError):
         raise UserError(FAILED) from None
 
@@ -284,6 +302,7 @@ class Service:
 
     def handle(self, request, cancel):
         text = validate(request)
+        target = target_for(text, request.get('target')) if text is not None else None
         path = codex_path()
         check_login(path)
         if request['type'] == 'status':
@@ -306,7 +325,8 @@ class Service:
                 raise UserError(MODEL_GONE)
             if cancel.is_set():
                 raise UserError(CANCELLED)
-            result = parse_result(client.translate(text, model, choices[model][1], cancel))
+            output = client.translate(text, model, choices[model][1], cancel, target)
+            result = parse_result(output, target)
             return dict(result, model=model)
         finally:
             with self.lock:

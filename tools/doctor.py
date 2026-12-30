@@ -4,7 +4,6 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError
 import argparse
 import json
 from pathlib import Path
-import re
 import subprocess
 import sys
 import time
@@ -72,9 +71,20 @@ def exchange(reg, message):
     return result
 
 
+def check_translation(text, answer):
+    expected = translate.target_for(text)
+    target = answer.get('target')
+    if target not in ('en', 'zh') or (expected and expected != target):
+        raise ValueError('助手返回的翻译方向无效，请检查助手版本。')
+    script = translate.LATIN if target == 'en' else translate.HAN
+    language = '英文' if target == 'en' else '中文'
+    if not script.search(answer.get('translation', '')):
+        raise ValueError(f'未检测到{language}译文，请用完整的例句测试。')
+
+
 def main():
     parser = argparse.ArgumentParser(description='检查本机助手与登录，不读取密钥，不自动发送翻译。')
-    parser.add_argument('--translate', metavar='TEXT', help='可选，发送一段测试英文，消耗本机账号的 Codex 额度')
+    parser.add_argument('--translate', metavar='TEXT', help='可选，发送中文、英文或中英混合的测试文字，消耗本机账号的 Codex 额度')
     parser.add_argument('--model', help='配合 --translate 使用的 Codex 模型标识')
     args = parser.parse_args()
     if args.model and not args.translate:
@@ -92,8 +102,7 @@ def main():
             if model not in models:
                 raise ValueError('指定的模型不在本机 Codex 目录中。')
             answer = exchange(reg, {'type': 'translate', 'text': args.translate, 'model': model})
-            if not re.search(r'[\u3400-\u9fff]', answer.get('translation', '')):
-                raise ValueError('没有收到中文译文。')
+            check_translation(args.translate, answer)
             print(json.dumps(answer, ensure_ascii=False))
         print('请用 Chrome 核对扩展已加载并启用。此检查不会修改浏览器。')
     except (KeyError, OSError, ValueError, subprocess.SubprocessError, translate.UserError) as exc:

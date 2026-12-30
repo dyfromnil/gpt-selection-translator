@@ -91,6 +91,46 @@ test("strip site metadata, use a fresh native ID and ignore model overrides from
   assert.equal(timers.size, 0);
 });
 
+test("mixed input is forwarded once, with no target until the user corrects it", async () => {
+  const { send, ports } = setup({ model: "example" });
+  const text = "Please check 会议记录 today.";
+  const auto = send({ ...ask, text });
+  await tick();
+  const [port] = ports;
+  const initial = port.packet;
+  assert.deepEqual(initial, { type: "translate", id: initial.id, text, model: "example" });
+  const zh = { ...translated, target: "zh", translation: "请今天核对会议记录。" };
+  port.reply({ ...zh, extra: "ignored" });
+  assert.deepEqual(await auto, zh);
+  const correction = send({ ...ask, text, target: "en" });
+  await tick();
+  assert.equal(port.sent.length, 2);
+  assert.notEqual(port.packet.id, initial.id);
+  assert.deepEqual(port.packet, { ...initial, id: port.packet.id, target: "en" });
+  const en = { ...translated, target: "en", translation: "Please check the meeting notes today." };
+  port.reply(en);
+  assert.deepEqual(await correction, en);
+  const next = send({ ...ask, text });
+  await tick();
+  assert.equal("target" in port.packet, false);
+  port.reply(zh);
+  assert.deepEqual(await next, zh);
+});
+
+test("reject invalid target requests and mismatched or malformed replies", async () => {
+  const { send, ports } = setup();
+  for (const target of ["auto", "zh-CN", null, false, [], "en\nother"]) {
+    assert.equal((await send({ ...ask, target })).ok, false);
+  }
+  assert.equal(ports.length, 0);
+  for (const target of ["en", "invalid", undefined]) {
+    const pending = send({ ...ask, text: "Hello 朋友", target: "zh" });
+    await tick();
+    ports[0].reply({ ...translated, target });
+    assert.equal((await pending).ok, false);
+  }
+});
+
 test("reject disabled top sites, invalid senders, IDs and oversized selections", async () => {
   for (const settings of [{ enabled: false }, { disabledSites: ["top.example"] }]) {
     const { send, ports } = setup(settings);

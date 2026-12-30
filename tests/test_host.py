@@ -57,11 +57,32 @@ class Protocol(unittest.TestCase):
                                 input=packet, capture_output=True, check=True, timeout=10)
         self.assertEqual(result.stdout, host.encode_message({'ok': False, 'error': host.INVALID}))
 
+    def test_direction(self):
+        for text in ('你好', '週五見！', '2026 年', '𠮷', '〇', '\u3400', '\U00030000'):
+            self.assertEqual(host.target_for(text), 'en')
+        for text in ('Hello', 'Ｈｅｌｌｏ！', 'A ☕'):
+            self.assertEqual(host.target_for(text), 'zh')
+        for text in ('Fix the 错误', '请打开 GitHub Desktop。', '𠮷Ａ'):
+            self.assertIsNone(host.target_for(text))
+            for language in ('en', 'zh'):
+                self.assertEqual(host.target_for(text, language), language)
+        for value in ('auto', 'en\n', None, [], False, {}, 'ru'):
+            with self.assertRaises(host.UserError):
+                host.validate({'type': 'translate', 'text': 'Hi 朋友', 'target': value})
+        for text, override in [('123', None), ('✨！？', None), ('测试', 'zh'), ('test', 'en')]:
+            with self.assertRaises(host.UserError):
+                host.target_for(text, override)
+
     def test_reply(self):
-        for out in ('', '{}', '[]', '{"translation":"","note":"foo"}', 'not json',
-                    '{"translation":"Hi","note":false}'):
+        for out in ('', '{}', '[]', '{"target":"zh","translation":"","note":"foo"}', 'not json',
+                    '{"translation":"Hi","note":""}', '{"target":"en","translation":"Hi","note":false}',
+                    '{"target":"auto","translation":"Hi","note":""}'):
             with self.assertRaises(host.UserError):
                 host.parse_result(out)
+        out = '{"target":"en","translation":"Hello!","note":""}'
+        self.assertEqual(host.parse_result(out)['target'], 'en')
+        with self.assertRaises(host.UserError):
+            host.parse_result(out, 'zh')
 
     def test_credentials(self):
         for key in ('OPENAI_API_KEY', 'CODEX_API_KEY'):
@@ -107,7 +128,7 @@ class HostService(unittest.TestCase):
              'supportedReasoningEfforts':[{'reasoningEffort':'medium'}],
              'defaultReasoningEffort':'medium'},
             {'model':'gpt-6.1-terra','displayName':'Second'}]
-        self.client.translate.return_value = '{"translation":"测试","note":""}'
+        self.client.translate.return_value = '{"target":"zh","translation":"测试","note":""}'
         self.service = host.Service()
         self.addCleanup(self.service.close)
         self.cancel = threading.Event()
@@ -120,14 +141,34 @@ class HostService(unittest.TestCase):
         self.assertEqual(menu['defaultModel'],'gpt-6.1-terra')
         packet = {'type':'translate','text':'example'}
         self.service.handle(packet,self.cancel)
-        self.client.translate.assert_called_once_with('example','gpt-6.1-terra','low',self.cancel)
+        self.client.translate.assert_called_once_with('example','gpt-6.1-terra','low',self.cancel,'zh')
         self.service.handle(dict(packet,model='example'),self.cancel)
-        self.client.translate.assert_called_with('example','example','medium',self.cancel)
+        self.client.translate.assert_called_with('example','example','medium',self.cancel,'zh')
         self.client.catalog.return_value = self.client.catalog.return_value[1:]
         with self.assertRaisesRegex(host.UserError,'重新选择'):
             self.service.handle(dict(packet,model='example'),self.cancel)
         self.assertEqual(self.client.translate.call_count,2)
         self.assertEqual(self.factory.call_count,1)
+
+    def test_both_directions_and_mixed_text_use_one_turn_each(self):
+        for text, override, expected, actual in [
+            ('你好。', None, 'en', 'en'),
+            ('Hello.', None, 'zh', 'zh'),
+            ('请给 Alex 打电话。', None, None, 'en'),
+            ('Please call 小张.', None, None, 'zh'),
+            ('Please call 小张.', 'en', 'en', 'en'),
+            ('请给 Alex 打电话。', 'zh', 'zh', 'zh'),
+        ]:
+            packet = {'type': 'translate', 'text': text, 'model': 'example'}
+            if override:
+                packet['target'] = override
+            self.client.translate.reset_mock()
+            self.client.translate.return_value = json.dumps({
+                'target': actual, 'translation': 'Test' if actual == 'en' else '测试', 'note': ''})
+            answer = self.service.handle(packet, self.cancel)
+            self.client.translate.assert_called_once_with(text, 'example', 'medium', self.cancel, expected)
+            self.assertEqual(answer['target'], actual)
+        self.factory.assert_called_once()
 
     def test_recycle_only_when_idle(self):
         self.service.handle({'type':'models'},self.cancel)
@@ -174,16 +215,16 @@ class HostService(unittest.TestCase):
         port = host.Port(buf)
         release = threading.Event()
         started = threading.Barrier(4)
-        def slow(text, model, effort, cancel):
+        def slow(text, model, effort, cancel, target):
             started.wait(timeout=5)
             release.wait(5)
-            return json.dumps({'translation':text, 'note':''})
+            return json.dumps({'target': target, 'translation':text, 'note':''})
         self.client.translate.side_effect = slow
         try:
             for i in range(3):
-                port.dispatch({'type':'translate','text':str(i),'id':'translate-'+str(i)})
+                port.dispatch({'type':'translate','text':'sample'+str(i),'id':'translate-'+str(i)})
             started.wait(timeout=5)
-            port.dispatch({'type':'translate','text':'4','id':'translate-4'})
+            port.dispatch({'type':'translate','text':'sample4','id':'translate-4'})
             port.dispatch({'type':'cancel','id':'translate-1'})
         finally:
             release.set()
@@ -195,7 +236,7 @@ class HostService(unittest.TestCase):
         self.assertFalse(rows[0]['ok'])
         self.assertEqual(rows[0]['id'],'translate-4')
         self.assertEqual({r['id']:r['translation'] for r in rows[1:]},
-                         {'translate-0':'0','translate-2':'2'})
+                         {'translate-0':'sample0','translate-2':'sample2'})
 
 
 class Runtime(unittest.TestCase):

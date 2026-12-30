@@ -126,7 +126,24 @@ esac
         self.assertEqual([m['id'] for m in catalog['models']], ['first', 'second'])
         result = doctor.exchange(reg, {'type':'translate','text':'测试','model':'second'})
         self.assertEqual(result['model'], 'second')
+        self.assertEqual(result['target'], 'en')
         self.assertEqual(result['translation'], '测试')
+        for choice in (None, 'zh', 'en'):
+            request = {'type': 'translate', 'text': 'Hello 世界'}
+            if choice:
+                request['target'] = choice
+            self.assertEqual(doctor.exchange(reg, request)['target'], choice or 'zh')
+
+    def test_bilingual_diagnostics(self):
+        en = {'target': 'en', 'translation': 'Good morning.'}
+        zh = {'target': 'zh', 'translation': '早上好。'}
+        doctor.check_translation('早上好。', en)
+        doctor.check_translation('Good morning.', zh)
+        for answer in (en, zh):
+            doctor.check_translation('早上好 Alex', answer)
+        for answer in (zh, {}, dict(en, translation='仍然是中文')):
+            with self.assertRaises(ValueError):
+                doctor.check_translation('早上好。', answer)
 
     def test_refuse_links(self):
         self.dest.mkdir(parents=True)

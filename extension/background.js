@@ -13,6 +13,7 @@ const unavailable = "无法连接本机翻译助手，请检查助手是否已�
 const cancelled = "已取消翻译。";
 const invalidModel = "模型设置无效，请在扩展弹窗中重新选择。";
 const nonempty = value => typeof value === "string" && value.trim().length > 0;
+const validTarget = value => value === "en" || value === "zh";
 
 function webURL(value) {
   try {
@@ -50,8 +51,12 @@ function readReply(type, reply) {
       return { ok: true, defaultModel, models: models.map(({ id, displayName }) => ({ id, displayName })) };
     }
     if (type === "translate" && nonempty(reply.translation)) {
+      if (reply.target !== undefined && !validTarget(reply.target)) {
+        return failure("翻译方向无效，请重试。");
+      }
       return {
         ok: true, translation: reply.translation,
+        ...(reply.target ? { target: reply.target } : {}),
         note: typeof reply.note === "string" ? reply.note : "",
       };
     }
@@ -147,7 +152,7 @@ async function handleMessage(message, sender) {
   }
   const hostname = top.hostname;
   if (message.type === "settings") return { enabled: (await settingsFor(hostname)).enabled };
-  const { requestId, text } = message;
+  const { requestId, text, target } = message;
   if (typeof requestId !== "string" || !/^[A-Za-z0-9-]{8,64}$/.test(requestId)) {
     return failure("翻译请求编号无效。");
   }
@@ -160,6 +165,7 @@ async function handleMessage(message, sender) {
     return failure("请先选中要翻译的文字。");
   }
   if (text.length > 6000) return failure("每次最多翻译 6000 个字符，请分段选择。");
+  if (target !== undefined && !validTarget(target)) return failure("翻译方向无效，请重试。");
   if (requests.has(key)) return failure("这段文字正在翻译中。");
   if (requests.size >= MAX_TRANSLATIONS) return failure("正在翻译多段文字，请稍后重试。");
 
@@ -173,7 +179,12 @@ async function handleMessage(message, sender) {
     if (model !== null && !nonempty(model)) return failure(invalidModel);
     const packet = { type: "translate", text };
     if (model) packet.model = model;
-    return await callHelper(packet, controller.signal);
+    if (target) packet.target = target;
+    const result = await callHelper(packet, controller.signal);
+    if (result.ok && target && result.target !== target) {
+      return failure("未按所选方向翻译，请更新本机助手并重新加载扩展。");
+    }
+    return result;
   } finally {
     requests.delete(key);
   }
