@@ -6,7 +6,11 @@ const site = byId("site");
 const keys = byId("keys");
 const statusLine = byId("status");
 const retry = byId("retry");
+const model = byId("model");
+const modelState = byId("model-state");
 let hostname = "";
+let catalog;
+let savedModel;
 
 function errorMessage(id, text = "") {
   const element = byId(id);
@@ -14,17 +18,68 @@ function errorMessage(id, text = "") {
   element.hidden = !text;
 }
 
+function selectModel(id) {
+  savedModel = id;
+  const choice = catalog.models.find(m => m.id === (id ?? catalog.defaultModel));
+  model.value = choice?.id ?? "";
+  model.title = choice?.displayName ?? "请选择模型";
+  errorMessage("model-error", choice ? "" : "上次选择的模型已不可用，请重新选择翻译模型。");
+}
+
+async function saveModel() {
+  retry.disabled = model.disabled = true;
+  const id = model.value;
+  try {
+    await chrome.storage.local.set({ model: id });
+    selectModel(id);
+  } catch {
+    selectModel(savedModel);
+    errorMessage("model-error", "模型未能保存，请重试。");
+  } finally {
+    retry.disabled = model.disabled = false;
+  }
+}
+
 async function checkStatus() {
   retry.disabled = true;
+  catalog = undefined;
+  model.disabled = model.hidden = true;
+  modelState.hidden = false;
+  modelState.textContent = "正在读取…";
   statusLine.dataset.state = "checking";
   statusLine.textContent = "正在检查本机 Codex…";
   errorMessage("connection-error");
+  errorMessage("model-error");
   try {
-    const reply = await chrome.runtime.sendMessage({ type: "status" });
+    const reply = await chrome.runtime.sendMessage({ type: "models" });
+    // After an in-place update Chrome can still be running the 1.1 worker.
+    if (reply?.ok === false && reply.error === "当前页面不支持翻译。") {
+      statusLine.dataset.state = "error";
+      statusLine.textContent = "扩展需要重新加载";
+      modelState.textContent = "待更新";
+      errorMessage("connection-error", "请在 Chrome 扩展程序页找到「GPT 划词翻译」，点「重新加载」。");
+      return;
+    }
     if (!reply?.ok) throw new Error(reply?.error || "请确认本机翻译助手已安装。");
     statusLine.dataset.state = "ready";
     statusLine.textContent = "本机 Codex 已连接";
+    const prefs = await chrome.storage.local.get({ model: null });
+    catalog = reply;
+    model.replaceChildren(...catalog.models.map(({ id, displayName }) => {
+      const option = document.createElement("option");
+      option.value = id;
+      option.textContent = displayName;
+      return option;
+    }));
+    selectModel(prefs.model);
+    modelState.hidden = true;
+    model.disabled = model.hidden = false;
   } catch (error) {
+    modelState.textContent = "暂不可用";
+    if (statusLine.dataset.state === "ready") {
+      errorMessage("model-error", "无法读取模型设置，请刷新重试。");
+      return;
+    }
     statusLine.dataset.state = "error";
     statusLine.textContent = "本机 Codex 未连接";
     errorMessage("connection-error", error.message || "请稍后重试。");
@@ -101,6 +156,7 @@ async function showShortcut() {
 }
 
 retry.addEventListener("click", checkStatus);
+model.addEventListener("change", saveModel);
 enabled.addEventListener("change", saveSettings);
 site.addEventListener("change", saveSettings);
 keys.addEventListener("click", async () => {
@@ -111,7 +167,9 @@ keys.addEventListener("click", async () => {
   }
 });
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && (changes.enabled || changes.disabledSites)) loadSettings();
+  if (area !== "local") return;
+  if (changes.enabled || changes.disabledSites) loadSettings();
+  if (catalog && changes.model) selectModel(changes.model.newValue);
 });
 
 detectSite().then(loadSettings);

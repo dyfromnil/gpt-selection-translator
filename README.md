@@ -2,15 +2,17 @@
 
 在 Chrome 里选中英文，点选区旁的「译」，在原文旁阅读中文。单词可附音标和用法，句子按语境翻译，长段落尽量保留原有分段。
 
+在工具栏里直接选择本机 Codex 提供的模型。连续翻译时复用同一个 Codex 进程，每次划词都开启独立的临时会话。
+
 **本地调用 Codex CLI，在线完成翻译。** 每个人都使用自己电脑上的 ChatGPT 登录和 Codex 额度。无需把账号或 API Key 交给扩展。此项目由社区维护，与 OpenAI 和 Google 无隶属关系。
 
 [交给 Codex 安装](#交给-codex-安装) · [手动安装](#手动安装) · [使用](#使用) · [隐私与权限](PRIVACY.md) · [更新记录](CHANGELOG.md)
 
 ## 交给 Codex 安装
 
-从项目 Releases 下载 `GPT-Translate-1.1.0.zip` 并完整解压，或克隆源码仓库。用本机 Codex 打开含有本 README 的文件夹，粘贴这段话即可。
+从 [Releases](https://github.com/dyfromnil/gpt-selection-translator/releases/latest) 下载 [GPT-Translate-1.2.0.zip](https://github.com/dyfromnil/gpt-selection-translator/releases/download/v1.2.0/GPT-Translate-1.2.0.zip) 并完整解压，或克隆源码仓库。用本机 Codex 打开含有本 README 的文件夹，粘贴这段话即可。
 
-> 请按本项目的 AGENTS.md 和 README.md 为当前用户安装 GPT 划词翻译。检查 Python、Codex CLI 和 ChatGPT 登录，运行适合我系统的安装与自检命令。用 Chrome 的正常扩展管理界面加载或更新安装器打印的 extension 文件夹。用随包试读页的第一句英文做一次真实划词翻译，确认出现中文。仅操作这个扩展，保留我的其他标签页和设置。缺少登录或浏览器需要我确认时告诉我具体步骤，不要读取或复制凭据。
+> 请按本项目的 AGENTS.md 和 README.md 为当前用户安装或升级 GPT 划词翻译。检查 Python、Codex CLI 和 ChatGPT 登录，运行适合我系统的安装与自检命令。用 Chrome 的正常扩展管理界面加载安装器打印的 extension 文件夹，已安装时点「重新加载」。确认扩展弹窗能列出本机 Codex 模型。用随包试读页的第一句英文做一次真实划词翻译，确认出现中文。仅操作这个扩展，保留我的其他标签页和设置。缺少登录或浏览器需要我确认时告诉我具体步骤，不要读取或复制凭据。
 
 这段话授权一次在线翻译测试，会使用少量 Codex 额度。只想安装时，可以删掉测试那一句。Codex 需要能访问这台电脑和 Chrome。若它没有浏览器控制权限，请自行完成下方第 2 步。
 
@@ -18,10 +20,13 @@
 
 - 桌面版 Google Chrome 114 或更高版本，允许加载未打包的扩展。
 - Python 3.9 或更新版本，仅使用标准库。无需 pip 或 npm 安装本项目的依赖。
-- 可用的 [Codex CLI](https://developers.openai.com/codex/cli/)，支持 `codex exec --ephemeral --ignore-user-config` 等参数。运行 `codex login status` 应显示 `Logged in using ChatGPT`。如未登录，请本人执行 `codex login` 并完成浏览器授权。环境使用默认 Codex 登录位置。
-- macOS 已在真实 Chrome 上验证。Linux 已在隔离容器中用模拟 CLI 验证安装、消息传输和卸载。Windows 仅有路径、命令生成和运行环境等逻辑的离线测试。两者都尚未在对应系统的 Chrome 上实测。Windows 需要原生 `codex.exe`，不支持仅装在 WSL 中的 CLI。
+- 已用 ChatGPT 登录的 [Codex CLI](https://developers.openai.com/codex/cli/)。运行 `codex login status` 应显示 `Logged in using ChatGPT`。如未登录，请本人执行 `codex login` 并完成浏览器授权。使用默认 Codex 登录位置。
+- CLI 的 [App Server](https://developers.openai.com/codex/app-server/) 需支持 `--forced-login-method chatgpt`、`model/list`、`isolatedDynamicTools` 和 `outputSchema`。本版开发使用 CLI `0.180.0-alpha.5.1`。如果无法加载模型或创建隔离会话，请检查 CLI 兼容性。
+- 本版主要在 macOS 上开发。Linux 和 Windows 的 Chrome 仍待实机验证。Windows 需要原生 `codex.exe`，不支持仅装在 WSL 中的 CLI。
 
 ## 手动安装
+
+**从旧版升级**　用新版安装包执行下面的安装命令，再到 `chrome://extensions/` 找到「GPT 划词翻译」点「重新加载」。这两步分别更新本机助手和 Chrome 中运行的扩展。无需先卸载，可保留原有开关和网站设置。
 
 **1. 在解压后的根目录执行对应命令。** 安装器检查本机依赖，复制扩展和助手到当前用户的应用数据目录，注册 Chrome 原生消息助手并运行自检。无需管理员权限。
 
@@ -35,7 +40,7 @@
 
 **2. 在 Chrome 加载扩展。** 在地址栏输入 `chrome://extensions/`，开启「开发者模式」，点击「加载未打包的扩展程序」，选择安装器输出的 **extension** 文件夹。macOS 可按 ⌘⇧G 粘贴路径。若已安装本扩展，找到「GPT 划词翻译」点「重新加载」即可。部分 Chrome 版本关闭开发者模式会停用本地扩展。
 
-**3. 验收。** 打开 Chrome 拼图菜单中的「GPT 划词翻译」，检查「本机 Codex 已连接」。在[英文文档](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging?hl=en)中选中一句英文，点「译」。浮窗出现中文即安装成功。可以固定工具栏图标，便于调整设置。
+**3. 验收。** 打开 Chrome 拼图菜单中的「GPT 划词翻译」，检查「本机 Codex 已连接」和模型列表。在[英文文档](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging?hl=en)中选中一句英文，点「译」。浮窗出现中文即安装成功。可以固定工具栏图标，便于调整设置。
 
 ## 使用
 
@@ -45,15 +50,28 @@
 | 点「译」或按 ⌘⇧Y / Ctrl+Shift+Y | 发送选中文字并显示中文翻译 |
 | 点「复制译文」或「重新翻译」 | 复制中文，或重新发起一次请求 |
 | 按 Esc 或点空白处 | 收起卡片，并尝试取消仍在等待的请求 |
-| 点击工具栏图标 | 查看连接、暂停翻译、关闭特定网站或更改快捷键 |
+| 点击工具栏图标 | 选择模型、查看连接、暂停翻译、关闭特定网站或更改快捷键 |
 
 每次最多 6,000 个 UTF-16 代码单元。一次最多处理 3 个请求。扩展仅在已获授权的 HTTP 和 HTTPS 正文页面工作，跳过输入框和可编辑区域。Chrome 内置页、Chrome 应用商店、内置 PDF 阅读器、图片文字和本地文件不在支持范围内。
+
+### 选择模型
+
+打开扩展弹窗，在「翻译模型」中选择具体型号。列表来自本机 Codex 的 `model/list`，沿用它提供的显示名称。点弹窗右上角的刷新按钮可重新获取列表。选择保存在当前 Chrome 用户配置中，从下一次翻译起生效，无需重启。
+
+首次使用优先选用 `gpt-6.1-terra`。如果列表中没有它，则使用 Codex 模型列表中的默认项。可用模型随账号和 CLI 版本变化。手动选定的模型不再可用时，扩展会提示重新选择。
+
+### 常驻进程
+
+首次加载模型或翻译时，Python 助手启动 `codex app-server`，通过标准输入输出通信。切换模型或连续划词时复用进程，上一条译文不会加入下一条请求的上下文。
+
+助手不设固定的空闲退出时间。它每分钟在空闲时检查一次自己启动的 Codex 进程，若测得驻留内存超过 512 MiB，就回收该进程。若进程被回收或意外退出，下次请求会重新启动它。Chrome 断开原生消息连接时，助手会关闭该进程。
 
 ### 连接与排查
 
 - **看不到按钮**　确认插件已启用，页面含可选中的英文，网站访问权限已开启。刷新旧页后重试。快捷键冲突可在 `chrome://extensions/shortcuts` 调整。
-- **本机助手未连接**　在解压目录运行 `python3 -I -B tools/doctor.py`，Windows 使用 `py -3 -I -B -X utf8 tools/doctor.py`。自检核对文件、注册、登录状态和命令行选项，不发送翻译。升级 Python 或移动 Codex 后可重新安装以更新路径。
-- **本机已连接但未返回译文**　检查网络、Codex 使用额度和 CLI 兼容性。可以在自检命令后追加 `--translate "Good morning."` 测一条真实请求，注意这会使用额度。
+- **模型列表为空或选择失效**　确认本机 Codex 已登录，点弹窗右上角的刷新按钮。若原模型已不在列表里，请重新选择。升级后看不到模型菜单时，确认已运行新版安装程序并在 Chrome 重新加载扩展。
+- **本机助手未连接**　在解压目录运行 `python3 -I -B tools/doctor.py`，Windows 使用 `py -3 -I -B -X utf8 tools/doctor.py`。自检核对文件、注册、登录状态和模型目录，不发送翻译。升级 Python 或移动 Codex 后可重新安装以更新路径。
+- **本机已连接但未返回译文**　检查网络、Codex 使用额度和 CLI 兼容性。可以在自检命令后追加 `--translate "Good morning."` 测一条真实请求，注意这会使用额度。还可同时传入 `--model` 和本机目录中的模型标识，指定该次自检使用的模型。
 - **找不到安装目录**　在安装命令后追加 `--path`。安装目录中由脚本生成的文件只适用于当前设备，不能复制到另一台电脑使用。
 
 ### 卸载
@@ -62,7 +80,7 @@
 
 ## 数据与权限
 
-扩展需要在获准网页上检测选区，通过 [Chrome Native Messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging) 与本机助手通信。助手只接受固定扩展 ID 的请求。翻译在独立临时目录运行，关闭命令执行、搜索和应用连接。选中文字会经 Codex 提交给 OpenAI。项目没有自建中转服务器或翻译历史库。详见[隐私说明](PRIVACY.md)。
+扩展需要在获准网页上检测选区，通过 [Chrome Native Messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging) 与本机助手通信。助手只接受固定扩展 ID 的请求。每次翻译使用独立的只读临时会话，禁用工具、搜索和应用连接。选中文字会经 Codex 提交给 OpenAI。项目没有自建中转服务器或翻译历史库。详见[隐私说明](PRIVACY.md)。
 
 ## 维护和发布
 

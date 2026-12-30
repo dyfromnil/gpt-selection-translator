@@ -17,7 +17,7 @@ WIN = sys.platform == 'win32'
 REG_KEY = r'Software\Google\Chrome\NativeMessagingHosts' + '\\' + NAME
 LAUNCHER = 'host/launch.cmd' if WIN else 'host/launch'
 FILES = (
-    'host/instructions.txt', 'host/result.schema.json', 'host/translate.py',
+    'host/instructions.txt', 'host/result.schema.json', 'host/translate.py', 'host/resident.py',
     'extension/background.js', 'extension/content.js', 'extension/manifest.json',
     'extension/popup.css', 'extension/popup.html', 'extension/popup.js',
 ) + tuple('extension/icons/icon%d.png' % s for s in (16, 32, 48, 128))

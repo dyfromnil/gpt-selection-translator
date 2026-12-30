@@ -14,7 +14,7 @@
       <h1>GPT 划词翻译</h1>
       <p id="status" role="status" data-state="checking">正在检查本机 Codex…</p>
     </div>
-    <button type="button" id="retry" aria-label="重新检查 Codex 连接" title="重新检查 Codex 连接">
+    <button type="button" id="retry" aria-label="刷新 Codex 连接和模型列表" title="刷新 Codex 连接和模型列表">
       <svg viewBox="0 0 24 24" aria-hidden="true">
         <path d="M20 5v5h-5M4 19v-5h5M20 10a8.2 8.2 0 0 0-15.6-1M4 14a8.2 8.2 0 0 0 15.6 1"/>
       </svg>
@@ -29,6 +29,14 @@
       </svg>
       <span>启用划词翻译</span>
       <input id="enabled" type="checkbox" role="switch" disabled>
+    </label>
+    <label class="row">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/>
+      </svg>
+      <span>翻译模型</span>
+      <select id="model" aria-describedby="model-error" hidden disabled></select>
+      <small id="model-state" aria-hidden="true">正在读取…</small>
     </label>
     <label class="row">
       <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -47,6 +55,7 @@
       <button type="button" id="keys" title="前往 Chrome 设置快捷键" aria-label="设置翻译选区快捷键">设置快捷键</button>
     </div>
   </main>
+  <p id="model-error" class="error" role="alert" hidden></p>
   <p id="settings-error" class="error" role="alert" hidden></p>
 
   <footer>

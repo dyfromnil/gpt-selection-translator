@@ -3,6 +3,7 @@ from contextlib import redirect_stdout
 import io
 import os
 from pathlib import Path
+import shlex
 import stat
 import sys
 import tempfile
@@ -109,11 +110,11 @@ class Installer(unittest.TestCase):
     def test_isolated_end_to_end(self):
         self.home.mkdir(parents=True)
         fake = self.home / 'codex'
-        fake.write_text("""#!/bin/sh
+        from test_resident import FAKE
+        fake.write_text(f"""#!/bin/sh
 case "$1" in
   login) echo 'Logged in using ChatGPT' >&2 ;;
-  exec) cat >/dev/null
-        echo '{"translation":"测试","note":""}' ;;
+  app-server) exec {shlex.quote(sys.executable)} -I -B -c {shlex.quote(FAKE)} normal ;;
   *) exit 2 ;;
 esac
 """,encoding='utf-8')
@@ -121,7 +122,10 @@ esac
         install.install(str(fake))
         reg = doctor.check_files()
         self.assertTrue(doctor.exchange(reg, {'type':'status'})['ok'])
-        result = doctor.exchange(reg, {'type':'translate','text':'Test'})
+        catalog = doctor.exchange(reg, {'type':'models'})
+        self.assertEqual([m['id'] for m in catalog['models']], ['first', 'second'])
+        result = doctor.exchange(reg, {'type':'translate','text':'测试','model':'second'})
+        self.assertEqual(result['model'], 'second')
         self.assertEqual(result['translation'], '测试')
 
     def test_refuse_links(self):

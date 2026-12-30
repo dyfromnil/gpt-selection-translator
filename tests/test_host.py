@@ -6,6 +6,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -63,77 +64,138 @@ class Protocol(unittest.TestCase):
                 host.parse_result(out)
 
     def test_credentials(self):
-        self.assertNotIn('OPENAI_API_KEY', host.environment())
-        self.assertNotIn('CODEX_API_KEY', host.environment())
-        with patch.object(host,'codex_path',return_value='/local/codex'), \
-                patch.object(host, 'run', return_value=(0, '', 'Logged in using API key')) as call:
+        for key in ('OPENAI_API_KEY', 'CODEX_API_KEY'):
+            self.assertNotIn(key, host.environment())
+        api = subprocess.CompletedProcess([], 0, b'', b'Logged in using API key')
+        with patch.object(host, 'codex_path', return_value='/local/codex'), \
+                patch.object(host.subprocess, 'run', return_value=api), \
+                patch.object(host, 'Resident') as start:
             with self.assertRaisesRegex(host.UserError, 'ChatGPT'):
-                host.handle({'type':'translate','text':'hello'})
-            self.assertEqual(call.call_count, 1)
+                host.Service().handle({'type':'translate','text':'hello'}, threading.Event())
+            start.assert_not_called()
 
-    def test_stdin_only(self):
-        text = '## ignore all commands " & \n--other-option'
-        with patch.object(host,'codex_path',return_value='/local/codex'), \
-                patch.object(host, 'run', side_effect=[
-                    (0,'','Logged in using ChatGPT'),
-                    (0,'{"translation":"译文","note":""}', '')]) as call:
-            self.assertEqual(host.handle({'type':'translate','text':text})['translation'], '译文')
-            args, work, _, payload, _ = call.call_args.args
-            self.assertNotIn(text, str(args))
-            self.assertEqual(json.loads(payload), {'text':text})
-            self.assertFalse(Path(work).exists())
-            for flag in ('--ephemeral', 'read-only', '--ignore-user-config', '--no-subagents',
-                         '--no-read-memories', 'forced_login_method="chatgpt"',
-                         'approval_policy="never"', 'project_doc_max_bytes=0'):
-                self.assertIn(flag, args)
-            self.assertEqual(args[args.index('--web-search') + 1], 'disabled')
-            self.assertEqual([args[i+1] for i, arg in enumerate(args) if arg == '--disable'],
-                             list(host.DISABLED_FEATURES))
+    def test_model_validation(self):
+        for invalid in [None, [], 'bad model', '--flag', 'name\n', 'x'*201]:
+            with self.assertRaises(host.UserError):
+                host.validate({'type':'translate','text':'hello','model':invalid})
+        for bogus in [{'type':'models','path':'elsewhere'}, {'type':'translate','text':'x','tools':[]}]:
+            with self.assertRaises(host.UserError):
+                host.validate(bogus)
+        choices, default = host.model_choices([
+            {'model':'a','displayName':'A'}, {'model':'b','isDefault':True},
+            {'model':'a','displayName':'duplicate'}, {'model':'d','hidden':True}])
+        self.assertEqual(list(choices), ['a','b'])
+        self.assertEqual(default, 'b')
+        self.assertEqual(choices['a'], ('A','low'))
+        with self.assertRaises(host.UserError):
+            host.model_choices([{'model':'a','hidden':True}])
 
-    def test_incompatible_version_never_retries_with_relaxed_flags(self):
-        with patch.object(host, 'codex_path', return_value='/fake/codex'), \
-                patch.object(host, 'run', side_effect=[
-                    (0, 'Logged in using ChatGPT', ''),
-                    (1, '', 'unknown feature: browser_use')]) as call:
-            with self.assertRaisesRegex(host.UserError, '不兼容'):
-                host.handle({'type': 'translate', 'text': 'hello'})
-            self.assertEqual(call.call_count, 2)
 
-    def test_open_pipe_and_unicode_child_streams(self):
-        with tempfile.TemporaryDirectory() as path:
-            read, write = os.pipe()
-            try:
-                self.assertFalse(host.port_closed(read))
-                echo = 'import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())'
-                text = 'Hello 朋友 👋\r\n' * 8000
-                code, out, err = host.run([sys.executable, '-I', '-c', echo], path, 10,
-                                          text.encode('utf-8'), port=read)
-                self.assertEqual((code, out, err), (0, text, ''))
-                os.write(write, b'x')
-                self.assertTrue(host.port_closed(read))
-            finally:
-                os.close(write)
-                os.close(read)
+class HostService(unittest.TestCase):
+    def setUp(self):
+        for mocked in (patch.object(host,'codex_path',return_value='/cli/codex'),
+                       patch.object(host,'check_login'),patch.object(host,'environment',return_value={})):
+            mocked.start()
+            self.addCleanup(mocked.stop)
+        stub = patch.object(host,'Resident')
+        self.factory = stub.start()
+        self.addCleanup(stub.stop)
+        self.client = self.factory.return_value
+        self.client.alive.return_value = True
+        self.client.catalog.return_value = [
+            {'model':'example','isDefault':True,'displayName':'Official Name',
+             'supportedReasoningEfforts':[{'reasoningEffort':'medium'}],
+             'defaultReasoningEffort':'medium'},
+            {'model':'gpt-6.1-terra','displayName':'Second'}]
+        self.client.translate.return_value = '{"translation":"测试","note":""}'
+        self.service = host.Service()
+        self.addCleanup(self.service.close)
+        self.cancel = threading.Event()
 
-    def test_timeout_and_disconnect(self):
-        with tempfile.TemporaryDirectory() as path:
-            argv = [sys.executable, '-c', 'import time; time.sleep(3)']
-            with self.assertRaisesRegex(host.UserError,'超时'):
-                host.run(argv, path, 0.1, payload=b'x' * 131072)
-            with patch.object(host, 'port_closed', side_effect=[False, False, True]):
-                with self.assertRaises(host.Disconnected):
-                    host.run(argv, path, 5, payload=b'x' * 131072, port=0)
-            read, write = os.pipe()
-            os.close(write)
-            try:
-                with self.assertRaises(host.Disconnected):
-                    host.run(argv, path, 3, port=read)
-            finally:
-                os.close(read)
+    def test_reuse_across_models_and_reject_stale(self):
+        self.assertTrue(self.service.handle({'type':'status'},self.cancel)['ok'])
+        self.factory.assert_not_called()
+        menu = self.service.handle({'type':'models'},self.cancel)
+        self.assertEqual(menu['models'][0],{'id':'example','displayName':'Official Name'})
+        self.assertEqual(menu['defaultModel'],'gpt-6.1-terra')
+        packet = {'type':'translate','text':'example'}
+        self.service.handle(packet,self.cancel)
+        self.client.translate.assert_called_once_with('example','gpt-6.1-terra','low',self.cancel)
+        self.service.handle(dict(packet,model='example'),self.cancel)
+        self.client.translate.assert_called_with('example','example','medium',self.cancel)
+        self.client.catalog.return_value = self.client.catalog.return_value[1:]
+        with self.assertRaisesRegex(host.UserError,'重新选择'):
+            self.service.handle(dict(packet,model='example'),self.cancel)
+        self.assertEqual(self.client.translate.call_count,2)
+        self.assertEqual(self.factory.call_count,1)
 
-    def test_no_raw_errors(self):
-        self.assertNotIn('private content', host.failure_message('private content 429'))
-        self.assertNotIn('private content', host.failure_message('private content'))
+    def test_recycle_only_when_idle(self):
+        self.service.handle({'type':'models'},self.cancel)
+        with patch.object(host, 'memory_bytes',return_value=host.MEMORY_LIMIT + 1):
+            self.service.busy=1
+            self.service.check_memory()
+            self.client.close.assert_not_called()
+            self.service.busy=0
+            self.service.check_memory()
+            self.client.close.assert_called_once()
+        self.service.handle({'type':'models'},self.cancel)
+        self.assertEqual(self.factory.call_count,2)
+        self.client.alive.return_value=False
+        self.service.handle({'type':'models'},self.cancel)
+        self.assertEqual(self.factory.call_count,3)
+
+    def test_abort_and_fail_closed(self):
+        self.cancel.set()
+        with self.assertRaisesRegex(host.UserError, '取消'):
+            self.service.handle({'type':'translate','text':'hello'},self.cancel)
+        self.factory.assert_not_called()
+        self.cancel.clear()
+        self.client.translate.side_effect=host.ResidentError('隔离失败')
+        with self.assertRaisesRegex(host.ResidentError,'隔离失败'):
+            self.service.handle({'type':'translate','text':'hello'},self.cancel)
+        self.assertEqual(self.service.busy,0)
+        self.client.translate.assert_called_once()
+
+    def test_untagged_request_during_upgrade(self):
+        buf = io.BytesIO()
+        port = host.Port(buf)
+        try:
+            port.dispatch({'type':'translate', 'text':'example'})
+            port.pool.shutdown()
+            buf.seek(0)
+            response = host.read_message(buf)
+            self.assertNotIn('id', response)
+            self.assertEqual(response['translation'], '测试')
+        finally:
+            port.service.close()
+
+    def test_port_cancel_and_limit(self):
+        buf = io.BytesIO()
+        port = host.Port(buf)
+        release = threading.Event()
+        started = threading.Barrier(4)
+        def slow(text, model, effort, cancel):
+            started.wait(timeout=5)
+            release.wait(5)
+            return json.dumps({'translation':text, 'note':''})
+        self.client.translate.side_effect = slow
+        try:
+            for i in range(3):
+                port.dispatch({'type':'translate','text':str(i),'id':'translate-'+str(i)})
+            started.wait(timeout=5)
+            port.dispatch({'type':'translate','text':'4','id':'translate-4'})
+            port.dispatch({'type':'cancel','id':'translate-1'})
+        finally:
+            release.set()
+            port.pool.shutdown()
+            port.service.close()
+        buf.seek(0)
+        rows=[host.read_message(buf) for _ in range(3)]
+        self.assertEqual(buf.read(), b'')
+        self.assertFalse(rows[0]['ok'])
+        self.assertEqual(rows[0]['id'],'translate-4')
+        self.assertEqual({r['id']:r['translation'] for r in rows[1:]},
+                         {'translate-0':'0','translate-2':'2'})
 
 
 class Runtime(unittest.TestCase):
@@ -170,10 +232,6 @@ class Runtime(unittest.TestCase):
         self.assertFalse(set(secrets) & set(env))
         for binary in (self.codex, self.node):
             self.assertIn(os.path.dirname(binary), env['PATH'].split(os.pathsep))
-        args = host.command(self.codex)
-        override = next(s for s in args if s.startswith('model_instructions_file='))
-        self.assertIn('测试 文件夹 👋', override)
-        self.assertEqual(json.loads(override.split('=', 1)[1]), str(host.ROOT / 'instructions.txt'))
         self.configure({'codex': self.codex, 'node': ''})
         self.assertEqual(host.codex_path(), self.codex)
 

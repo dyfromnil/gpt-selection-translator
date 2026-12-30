@@ -4,11 +4,15 @@ const HOST = "com.gpttranslate.nativehost";
 const TIMEOUT_MS = 100_000;
 const MAX_TRANSLATIONS = 3;
 const requests = new Map();
-let statusCheck;
+const pending = new Map();
+const checks = new Map();
+let helperPort;
 
 const failure = error => ({ ok: false, error });
 const unavailable = "无法连接本机翻译助手，请检查助手是否已安装。";
 const cancelled = "已取消翻译。";
+const invalidModel = "模型设置无效，请在扩展弹窗中重新选择。";
+const nonempty = value => typeof value === "string" && value.trim().length > 0;
 
 function webURL(value) {
   try {
@@ -19,11 +23,14 @@ function webURL(value) {
   }
 }
 
-async function enabledFor(hostname) {
-  const { enabled, disabledSites } = await chrome.storage.local.get({
-    enabled: true, disabledSites: [],
+async function settingsFor(hostname) {
+  const { enabled, disabledSites, model } = await chrome.storage.local.get({
+    enabled: true, disabledSites: [], model: null,
   });
-  return enabled === true && Array.isArray(disabledSites) && !disabledSites.includes(hostname);
+  return {
+    enabled: enabled === true && Array.isArray(disabledSites) && !disabledSites.includes(hostname),
+    model,
+  };
 }
 
 function readReply(type, reply) {
@@ -32,7 +39,17 @@ function readReply(type, reply) {
   }
   if (reply?.ok === true) {
     if (type === "status") return { ok: true };
-    if (typeof reply.translation === "string" && reply.translation.trim()) {
+    if (type === "models") {
+      const { models, defaultModel } = reply;
+      if (!Array.isArray(models) || !models.length ||
+          !models.every(m => nonempty(m?.id) && nonempty(m.displayName)) ||
+          new Set(models.map(m => m.id)).size !== models.length ||
+          !models.some(m => m.id === defaultModel)) {
+        return failure("无法读取 Codex 模型列表，请刷新重试。");
+      }
+      return { ok: true, defaultModel, models: models.map(({ id, displayName }) => ({ id, displayName })) };
+    }
+    if (type === "translate" && nonempty(reply.translation)) {
       return {
         ok: true, translation: reply.translation,
         note: typeof reply.note === "string" ? reply.note : "",
@@ -42,41 +59,83 @@ function readReply(type, reply) {
   return failure("本机翻译助手返回的结果无效，请重试。");
 }
 
-// One port per operation. Closing a port never affects another tab's helper.
+// Keep the native helper alive. A new request after a disconnect gets a fresh
+// port, but never replay an in-flight selection that might have used quota.
+function closeHelper(port, error) {
+  if (port !== helperPort) return;
+  helperPort = undefined;
+  for (const job of pending.values()) job.finish(failure(error));
+  port.disconnect();
+}
+
+function connection() {
+  if (helperPort) return helperPort;
+  const port = chrome.runtime.connectNative(HOST);
+  port.onMessage.addListener(reply => {
+    if (port !== helperPort) return;
+    if (!nonempty(reply?.id)) {
+      closeHelper(port, "本机翻译助手版本不匹配，请更新安装包并重新加载扩展。");
+      return;
+    }
+    // A cancelled request may still have a reply in transit.
+    const job = pending.get(reply.id);
+    if (job) job.finish(readReply(job.type, reply));
+  });
+  port.onDisconnect.addListener(() => {
+    closeHelper(port, chrome.runtime.lastError ? unavailable : "本机翻译助手已退出，请重试。");
+  });
+  helperPort = port;
+  return port;
+}
+
 function callHelper(packet, signal) {
+  let port;
+  try {
+    port = connection();
+  } catch {
+    return Promise.resolve(failure(unavailable));
+  }
+  const id = crypto.randomUUID();
   return new Promise(resolve => {
-    let port;
-    let finished = false;
-    const timer = setTimeout(() => finish(failure("本机翻译助手响应超时，请重试。")), TIMEOUT_MS);
     function finish(result) {
-      if (finished) return;
-      finished = true;
+      if (!pending.delete(id)) return;
       clearTimeout(timer);
-      port?.disconnect();
+      signal?.removeEventListener("abort", abort);
       resolve(result);
     }
-    signal?.addEventListener("abort", () => finish(failure(cancelled)), { once: true });
-    try {
-      port = chrome.runtime.connectNative(HOST);
-      port.onMessage.addListener(reply => finish(readReply(packet.type, reply)));
-      port.onDisconnect.addListener(() => {
-        const reason = chrome.runtime.lastError?.message;
-        finish(failure(reason ? unavailable : "本机翻译助手已退出，请重试。"));
-      });
-      port.postMessage(packet);
-    } catch {
-      finish(failure(unavailable));
+    function post(message) {
+      try {
+        port.postMessage(message);
+      } catch {
+        closeHelper(port, unavailable);
+      }
     }
+    function abort() {
+      finish(failure(cancelled));
+      post({ type: "cancel", id });
+    }
+    const timer = setTimeout(() => {
+      const error = "本机翻译助手响应超时，请重试。";
+      finish(failure(error));
+      if (!pending.size) closeHelper(port, error);
+      else if (packet.type === "translate") post({ type: "cancel", id });
+    }, TIMEOUT_MS);
+    pending.set(id, { type: packet.type, finish });
+    signal?.addEventListener("abort", abort, { once: true });
+    post({ ...packet, id });
   });
 }
 
 async function handleMessage(message, sender) {
   if (sender.id !== chrome.runtime.id || !message) return failure("无效的请求来源。");
-  if (message.type === "status") {
+  const { type } = message;
+  if (type === "status" || type === "models") {
     const popup = chrome.runtime.getManifest().action.default_popup;
     if (sender.url !== chrome.runtime.getURL(popup)) return failure("请在扩展弹窗中检查连接。");
-    statusCheck ??= callHelper({ type: "status" }).finally(() => { statusCheck = undefined; });
-    return statusCheck;
+    if (!checks.has(type)) {
+      checks.set(type, callHelper({ type }).finally(() => checks.delete(type)));
+    }
+    return checks.get(type);
   }
 
   const tabId = sender.tab?.id;
@@ -87,7 +146,7 @@ async function handleMessage(message, sender) {
     return message.type === "settings" ? { enabled: false } : failure("当前页面不支持翻译。");
   }
   const hostname = top.hostname;
-  if (message.type === "settings") return { enabled: await enabledFor(hostname) };
+  if (message.type === "settings") return { enabled: (await settingsFor(hostname)).enabled };
   const { requestId, text } = message;
   if (typeof requestId !== "string" || !/^[A-Za-z0-9-]{8,64}$/.test(requestId)) {
     return failure("翻译请求编号无效。");
@@ -108,9 +167,13 @@ async function handleMessage(message, sender) {
   const controller = new AbortController();
   requests.set(key, { tabId, hostname, controller });
   try {
-    if (!await enabledFor(hostname)) return failure("当前网站已关闭划词翻译。");
+    const { enabled, model } = await settingsFor(hostname);
+    if (!enabled) return failure("当前网站已关闭划词翻译。");
     if (controller.signal.aborted) return failure(cancelled);
-    return await callHelper({ type: "translate", text }, controller.signal);
+    if (model !== null && !nonempty(model)) return failure(invalidModel);
+    const packet = { type: "translate", text };
+    if (model) packet.model = model;
+    return await callHelper(packet, controller.signal);
   } finally {
     requests.delete(key);
   }

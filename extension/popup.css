@@ -55,7 +55,7 @@ header { margin: 0 2px 15px; }
   overflow-wrap: anywhere;
 }
 #connection-error { margin-bottom: 12px; }
-#settings-error { margin-top: 12px; }
+#settings-error, #model-error { margin-top: 12px; }
 svg {
   height: 18px;
   width: 18px;
@@ -110,6 +110,21 @@ small {
 }
 label:has(:enabled) { cursor: pointer; }
 label:has(:disabled) { color: var(--muted); }
+#model-state[hidden] { display: none; }
+#model {
+  min-width: 0;
+  width: 164px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  color: var(--ink);
+  background-color: var(--bg);
+  font: 500 13px/1.45 system-ui, sans-serif;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+#model:hover { border-color: var(--accent); }
+#model:disabled { cursor: progress; }
 input {
   appearance: none;
   background: var(--track);

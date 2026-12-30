@@ -1,25 +1,32 @@
 #!/usr/bin/python3 -I
-"""Chrome native messaging host. One request per port. No web server or history."""
-from concurrent.futures import ThreadPoolExecutor, wait
+"""Chrome native messaging host. One Codex process per Chrome port."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
 import re
-import select
+import threading
 import shutil
 import signal
 import struct
 import subprocess
 import sys
 import tempfile
-import time
 
 ORIGIN = 'chrome-extension://iapnphgjddmloaljlkjnhodmobponcka/'
 ROOT = Path(__file__).resolve().parent
+# The installer launches Python with -I. Only add this trusted module directory.
+sys.path.insert(0, str(ROOT))
+from resident import Resident, ResidentError
+
 WINDOWS = os.name == 'nt'
 MAX_CHARS = 6000
 MAX_FRAME = 80 * 1024
-TIMEOUT = 90
+MEMORY_LIMIT = 512 * 1024 * 1024
+MAX_TRANSLATIONS = 3
+MODEL_GONE = '所选模型已不可用，请打开扩展弹窗重新选择。'
+CANCELLED = '已取消翻译。'
+REQUEST_ID = re.compile(r'[a-zA-Z0-9-]{8,64}')
 CANDIDATES = (
     '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex',
     '/Applications/ChatGPT.app/Contents/Resources/codex',
@@ -73,9 +80,12 @@ def encode_message(data):
 
 
 def validate(request):
-    if request == {'type': 'status'}:
+    if request in ({'type': 'status'}, {'type': 'models'}):
         return None
-    if request.get('type') != 'translate' or set(request) != {'type', 'text'}:
+    if (request.get('type') != 'translate' or
+            set(request) not in ({'type', 'text'}, {'type', 'text', 'model'})):
+        raise UserError(INVALID)
+    if 'model' in request and not valid_id(request['model']):
         raise UserError(INVALID)
     value = request['text']
     if not isinstance(value, str) or not value.strip() or '\0' in value:
@@ -153,91 +163,6 @@ def environment(path=None):
     return env
 
 
-def command(path):
-    args = [path, 'exec', '--ephemeral', '--ignore-user-config',
-            '--no-subagents', '--no-read-memories', '--skip-git-repo-check',
-            '--sandbox', 'read-only', '--web-search', 'disabled', '--effort', 'low',
-            '-c', 'project_doc_max_bytes=0', '-c', 'approval_policy="never"',
-            '-c', 'forced_login_method="chatgpt"',
-            '-c', 'model_instructions_file=' + json.dumps(str(ROOT / 'instructions.txt'), ensure_ascii=False),
-            '--output-schema', str(ROOT / 'result.schema.json'), '--color', 'never']
-    for feature in DISABLED_FEATURES:
-        args.extend(['--disable', feature])
-    return args + ['-']
-
-
-def stop_child(process):
-    if process.poll() is not None:
-        return
-    if WINDOWS:
-        process.kill()
-        process.wait()
-        return
-    try:
-        os.killpg(process.pid, signal.SIGTERM)
-        process.wait(timeout=0.4)
-    except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
-        process.wait()
-    except ProcessLookupError:
-        pass
-
-
-def port_closed(port):
-    # The browser sends exactly one frame. Any additional input or EOF ends this job.
-    if not WINDOWS:
-        return bool(select.select([port], [], [], 0)[0])
-    # Windows select() only accepts sockets. Peek into Chrome's anonymous pipe.
-    import ctypes
-    import msvcrt
-    from ctypes import wintypes
-    handle = wintypes.HANDLE(msvcrt.get_osfhandle(port))
-    available = wintypes.DWORD()
-    ok = ctypes.windll.kernel32.PeekNamedPipe(handle, None, 0, None, ctypes.byref(available), None)
-    return not ok or bool(available.value)
-
-
-def run(args, cwd, timeout, payload=b'', port=None):
-    if port is not None and port_closed(port):
-        raise Disconnected
-    options = ({'creationflags': subprocess.CREATE_NO_WINDOW} if WINDOWS
-               else {'start_new_session': True})
-    with subprocess.Popen(args, cwd=cwd, env=environment(args[0]), stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options) as process, \
-            ThreadPoolExecutor(max_workers=1) as worker:
-        deadline = time.monotonic() + timeout
-        try:
-            # Windows can block on writing a long selection. Keep the cancellation
-            # loop independent of all three child pipes and communicate only once.
-            io = worker.submit(process.communicate, payload)
-            while not io.done():
-                if port is not None and port_closed(port):
-                    raise Disconnected
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise UserError('等待 Codex 超时，请检查网络或缩短选区后重试。')
-                wait([io], timeout=min(0.2, remaining))
-            out, err = io.result()
-            return process.returncode, out.decode('utf-8', 'replace'), err.decode('utf-8', 'replace')
-        finally:
-            stop_child(process)
-
-
-def failure_message(diagnostics):
-    # Never expose CLI diagnostics, local paths or auth details to the page.
-    msg = diagnostics.lower()
-    if re.search(r'rate.limit|usage.limit|quota|credits|\b429\b', msg):
-        return 'Codex 暂时没有可用额度，请稍后重试或查看账号用量。'
-    if re.search(r'unauthorized|authentication|not logged|log in again|\b401\b', msg):
-        return LOGIN_ERROR
-    if re.search(r'connection|network|timed out|dns|unreachable|stream disconnected', msg):
-        return '暂时连不上 Codex，请检查网络后重试。'
-    if re.search(r'unknown feature|unexpected argument|invalid value|error loading config|'
-                 r'unrecognized (?:option|argument)|unknown (?:option|flag|argument)', msg):
-        return '当前 Codex 版本或设置不兼容，请更新 Codex CLI 并重新运行安装程序。'
-    return FAILED
-
-
 def parse_result(out):
     try:
         parsed = json.loads(out)
@@ -255,21 +180,211 @@ def parse_result(out):
         raise UserError(FAILED) from None
 
 
-def handle(request, port=None):
-    text = validate(request)
-    path = codex_path()
+def valid_id(model):
+    return isinstance(model, str) and bool(re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_./:-]{0,199}', model))
+
+
+def model_choices(catalog):
+    """Keep Codex's order and labels. Only visible catalog entries can be selected."""
+    choices = {}
+    default = None
+    for row in catalog:
+        if not isinstance(row, dict) or row.get('hidden'):
+            continue
+        model = row.get('model') or row.get('id')
+        if not valid_id(model) or model in choices:
+            continue
+        label = row.get('displayName')
+        if not isinstance(label, str) or not label.strip():
+            label = model
+        levels = [item.get('reasoningEffort') for item in row.get('supportedReasoningEfforts') or []
+                  if isinstance(item, dict)]
+        effort = 'low' if 'low' in levels else (row.get('defaultReasoningEffort') or 'low')
+        choices[model] = (label, effort)
+        if row.get('isDefault'):
+            default = model
+    if not choices:
+        raise UserError('未获取到可用的 Codex 模型，请检查登录和网络后重试。')
+    if 'gpt-6.1-terra' in choices:
+        default = 'gpt-6.1-terra'
+    return choices, default or next(iter(choices))
+
+
+def check_login(path):
     with tempfile.TemporaryDirectory(prefix='gpt-translate-') as work:
-        code, out, err = run([path, 'login', 'status'], work, 5, port=port)
-        if code or 'logged in using chatgpt' not in (out + err).lower():
-            raise UserError(LOGIN_ERROR)
-        if text is None:
+        flags = subprocess.CREATE_NO_WINDOW if WINDOWS else 0
+        result = subprocess.run([path, 'login', 'status'], cwd=work, env=environment(path),
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=5,
+                                creationflags=flags)
+    if result.returncode or b'logged in using chatgpt' not in (result.stdout + result.stderr).lower():
+        raise UserError(LOGIN_ERROR)
+
+
+def memory_bytes(pid):
+    """Sample server RSS at idle. A missing counter must not break translations."""
+    if WINDOWS:
+        import ctypes
+        from ctypes import wintypes
+
+        class Counters(ctypes.Structure):
+            _fields_ = [('cb', wintypes.DWORD), ('faults', wintypes.DWORD),
+                        ('peak', ctypes.c_size_t), ('working', ctypes.c_size_t),
+                        ('other', ctypes.c_size_t * 6)]
+        kernel = ctypes.windll.kernel32
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        handle = kernel.OpenProcess(0x1000 | 0x0010, False, pid)
+        if not handle:
+            return 0
+        try:
+            value = Counters()
+            value.cb = ctypes.sizeof(value)
+            if ctypes.windll.psapi.GetProcessMemoryInfo(
+                    wintypes.HANDLE(handle), ctypes.byref(value), value.cb):
+                return value.working
+        finally:
+            kernel.CloseHandle(wintypes.HANDLE(handle))
+        return 0
+    if sys.platform.startswith('linux'):
+        pages = Path('/proc', str(pid), 'statm').read_text().split()
+        return int(pages[1]) * os.sysconf('SC_PAGE_SIZE')
+    out = subprocess.check_output(['/bin/ps', '-p', str(pid), '-o', 'rss='],
+                                  stderr=subprocess.DEVNULL, timeout=3)
+    return int(out) * 1024
+
+
+class Service:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.client = None
+        self.busy = 0
+        self.closed = threading.Event()
+
+    def _discard(self):
+        if self.client is not None:
+            old, self.client = self.client, None
+            old.close()
+
+    def check_memory(self):
+        with self.lock:
+            if self.client and not self.busy:
+                try:
+                    if not self.client.alive() or memory_bytes(self.client.pid) > MEMORY_LIMIT:
+                        self._discard()
+                except (ValueError, OSError, IndexError, subprocess.SubprocessError):
+                    pass
+
+    def monitor(self):
+        while not self.closed.wait(60):
+            self.check_memory()
+
+    def close(self):
+        self.closed.set()
+        with self.lock:
+            self._discard()
+
+    def handle(self, request, cancel):
+        text = validate(request)
+        path = codex_path()
+        check_login(path)
+        if request['type'] == 'status':
             return {'ok': True}
-        # The selection is JSON data on stdin. Never splice it into argv or shell code.
-        payload = json.dumps({'text': text}, ensure_ascii=False).encode('utf-8')
-        code, out, err = run(command(path), work, TIMEOUT, payload, port)
-        if code:
-            raise UserError(failure_message(err))
-        return parse_result(out)
+        with self.lock:
+            if cancel.is_set() or self.closed.is_set():
+                raise UserError(CANCELLED)
+            if self.client is None or not self.client.alive():
+                self._discard()
+                self.client = Resident(path, environment(path), ROOT, DISABLED_FEATURES)
+            client = self.client
+            self.busy += 1
+        try:
+            choices, default = model_choices(client.catalog())
+            if request['type'] == 'models':
+                return {'ok': True, 'defaultModel': default,
+                        'models': [{'id': key, 'displayName': val[0]} for key, val in choices.items()]}
+            model = request.get('model', default)
+            if model not in choices:
+                raise UserError(MODEL_GONE)
+            if cancel.is_set():
+                raise UserError(CANCELLED)
+            result = parse_result(client.translate(text, model, choices[model][1], cancel))
+            return dict(result, model=model)
+        finally:
+            with self.lock:
+                self.busy -= 1
+
+
+class Port:
+    """One reader, serialized writes, bounded workers. Cancellations never queue behind work."""
+    def __init__(self, output):
+        self.output = output
+        self.writer = threading.Lock()
+        self.state = threading.Lock()
+        self.jobs = {}
+        self.service = Service()
+        self.pool = ThreadPoolExecutor(max_workers=MAX_TRANSLATIONS + 1)
+
+    def reply(self, key, data):
+        if key is not None:
+            data['id'] = key
+        with self.writer:
+            self.output.write(encode_message(data))
+            self.output.flush()
+
+    def work(self, key, packet, cancel):
+        try:
+            result = self.service.handle(packet, cancel)
+        except (UserError, ResidentError) as error:
+            result = {'ok': False, 'error': str(error)}
+        except subprocess.TimeoutExpired:
+            result = {'ok': False, 'error': '等待 Codex 超时，请重试。'}
+        except Exception:
+            # Never copy process diagnostics, selection text or local paths into errors.
+            result = {'ok': False, 'error': FAILED}
+        finally:
+            with self.state:
+                self.jobs.pop(key, None)
+        if not cancel.is_set() and not self.service.closed.is_set():
+            self.reply(key, result)
+
+    def dispatch(self, packet):
+        # Version 1.1 uses one untagged request per port until Chrome reloads the extension.
+        legacy = 'id' not in packet and (packet == {'type': 'status'} or
+                                         (packet.get('type') == 'translate' and
+                                          set(packet) == {'type', 'text'}))
+        key = packet.pop('id', None)
+        if not legacy and (not isinstance(key, str) or not REQUEST_ID.fullmatch(key)):
+            self.reply(None, {'ok': False, 'error': INVALID})
+            return
+        with self.state:
+            if packet == {'type': 'cancel'}:
+                if key in self.jobs:
+                    self.jobs[key][0].set()
+                return
+            translation = packet.get('type') == 'translate'
+            if key in self.jobs:
+                return  # A duplicate must not complete somebody else's pending request.
+            count = sum(job[1] == translation for job in self.jobs.values())
+            if count < (MAX_TRANSLATIONS if translation else 1):
+                cancel = threading.Event()
+                self.jobs[key] = (cancel, translation)
+                self.pool.submit(self.work, key, packet, cancel)
+                return
+        self.reply(key, {'ok': False, 'error': '请求较多，请稍后重试。'})
+
+    def serve(self, stream):
+        threading.Thread(target=self.service.monitor, daemon=True).start()
+        try:
+            while True:
+                # Do not retain the last selection while blocked waiting for a frame.
+                self.dispatch(read_message(stream))
+        except UserError as exc:
+            self.reply(None, {'ok': False, 'error': str(exc)})
+        finally:
+            with self.state:
+                for cancel, _ in self.jobs.values():
+                    cancel.set()
+            self.service.close()
+            self.pool.shutdown(wait=True)
 
 
 def disconnect(*_):
@@ -287,15 +402,7 @@ def main():
     if hasattr(signal, 'SIGHUP'):
         signal.signal(signal.SIGHUP, disconnect)
     try:
-        try:
-            request = read_message(sys.stdin.buffer)
-            result = handle(request, sys.stdin.fileno())
-        except UserError as exc:
-            result = {'ok': False, 'error': str(exc)}
-        except (OSError, subprocess.SubprocessError):
-            result = {'ok': False, 'error': '本机无法启动 Codex，请检查安装后重试。'}
-        sys.stdout.buffer.write(encode_message(result))
-        sys.stdout.buffer.flush()
+        Port(sys.stdout.buffer).serve(sys.stdin.buffer)
     except (Disconnected, BrokenPipeError):
         pass
     return 0

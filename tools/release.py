@@ -20,14 +20,14 @@ SHARED = (
     "extension/popup.html", "extension/popup.css", "extension/popup.js",
     "extension/icons/icon16.png", "extension/icons/icon32.png",
     "extension/icons/icon48.png", "extension/icons/icon128.png",
-    "host/translate.py", "host/instructions.txt", "host/result.schema.json",
+    "host/translate.py", "host/resident.py", "host/instructions.txt", "host/result.schema.json",
     "tools/install.py", "tools/doctor.py", "tests/live.py",
     "安装或修复.command", "install.cmd", "install.sh",
 )
 SOURCE_ONLY = (
     "tools/make-icons.swift", "tools/release.py",
-    "tests/background.test.mjs", "tests/content.test.mjs", "tests/test_host.py",
-    "tests/test_install.py", "tests/test_release.py",
+    "tests/background.test.mjs", "tests/content.test.mjs", "tests/popup.test.mjs",
+    "tests/test_host.py", "tests/test_install.py", "tests/test_release.py", "tests/test_resident.py",
 )
 TEST_NAME = re.compile(r"(?:test_[a-z0-9_]+\.py|[a-z0-9_-]+\.test\.(?:mjs|js))")
 EXECUTABLES = {"安装或修复.command", "install.sh", "host/translate.py", "tools/release.py",
