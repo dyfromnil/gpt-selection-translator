@@ -73,6 +73,16 @@ class Protocol(unittest.TestCase):
             with self.assertRaises(host.UserError):
                 host.target_for(text, override)
 
+    def test_toolbar_flag_is_strict(self):
+        packet = {'type': 'translate', 'text': 'Hello'}
+        for value in (False, None, 0, 1, 'true', [], {}):
+            with self.assertRaises(host.UserError):
+                host.validate(dict(packet, manual=value))
+        for invalid in ({'type': 'status'}, {'type': 'models'}, {'type': 'cancel'},
+                        dict(packet, target='auto'), dict(packet, extra=True)):
+            with self.assertRaises(host.UserError):
+                host.validate(dict(invalid, manual=True))
+
     def test_reply(self):
         for out in ('', '{}', '[]', '{"target":"zh","translation":"","note":"foo"}', 'not json',
                     '{"translation":"Hi","note":""}', '{"target":"en","translation":"Hi","note":false}',
@@ -169,6 +179,35 @@ class HostService(unittest.TestCase):
             self.client.translate.assert_called_once_with(text, 'example', 'medium', self.cancel, expected)
             self.assertEqual(answer['target'], actual)
         self.factory.assert_called_once()
+
+    def test_toolbar_directions_do_not_change_selection_rules(self):
+        for text, automatic in [('你好', 'en'), ('週五見', 'en'), ('Hello', 'zh'),
+                                ('请联系 Alex', None)]:
+            for target in (None, 'en', 'zh'):
+                request = {'type': 'translate', 'text': text, 'manual': True}
+                if target:
+                    request['target'] = target
+                expected = target or automatic
+                self.client.translate.reset_mock()
+                self.client.translate.return_value = json.dumps({
+                    'target': expected or 'en', 'translation': '译文', 'note': ''})
+                self.service.handle(request, self.cancel)
+                self.client.translate.assert_called_once_with(
+                    text, 'gpt-6.1-terra', 'low', self.cancel, expected)
+                if automatic and target:
+                    del request['manual']
+                    with self.assertRaises(host.UserError):
+                        self.service.handle(request, self.cancel)
+                    self.client.translate.assert_called_once()
+
+    def test_toolbar_rejects_non_text_before_login(self):
+        with patch.object(host, 'check_login') as login:
+            for value in ('123', '✨！？', '0' * 6000 + 'A'):
+                request = {'type': 'translate', 'manual': True, 'text': value}
+                for packet in (request, dict(request, target='zh'), dict(request, target='en')):
+                    with self.assertRaises(host.UserError):
+                        self.service.handle(packet, self.cancel)
+            login.assert_not_called()
 
     def test_recycle_only_when_idle(self):
         self.service.handle({'type':'models'},self.cancel)

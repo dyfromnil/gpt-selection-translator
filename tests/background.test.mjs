@@ -20,9 +20,10 @@ function event() {
   return { addListener(fn) { this.emit = fn; } };
 }
 
-function setup(settings = {}) {
+function setup(settings = {}, session = {}, incognito = false) {
   const ports = [], injections = [], messages = [], timers = new Map();
   const chrome = {
+    extension: { inIncognitoContext: incognito },
     runtime: {
       id: "test", getURL: name => "chrome-extension://test/" + name,
       getManifest: () => manifest, onMessage: event(), onInstalled: event(),
@@ -42,6 +43,11 @@ function setup(settings = {}) {
     },
     storage: {
       local: { get: async defaults => ({ ...defaults, ...settings }) }, onChanged: event(),
+      session: {
+        async get(key) { return { [key]: structuredClone(session[key]) }; },
+        async set(record) { Object.assign(session, structuredClone(record)); },
+        async remove(key) { delete session[key]; },
+      },
     },
     tabs: {
       onRemoved: event(), onReplaced: event(), onUpdated: event(),
@@ -62,8 +68,185 @@ function setup(settings = {}) {
       assert.equal(keep, true);
     });
   }
-  return { send, chrome, ports, timers, injections, messages };
+  const manual = (op, props = {}) => send({ type: "manual:" + op, ...props }, popup);
+  return { send, chrome, ports, timers, injections, messages, session, manual };
 }
+
+const draft = { text: "明天见。", target: "auto" };
+const answer = { ok: true, target: "en", translation: "See you tomorrow.", note: "" };
+
+test("the action shortcut opens the toolbar and clipboard access is optional", () => {
+  const commands = manifest.commands;
+  assert.deepEqual(commands._execute_action.suggested_key,
+    { default: "Ctrl+Shift+E", mac: "Command+Shift+E" });
+  assert.equal(commands["translate-selection"].suggested_key.mac, "Command+Shift+Y");
+  assert.equal(manifest.incognito, "split");
+  assert.ok(!manifest.permissions.includes("clipboardRead"));
+  assert.deepEqual(manifest.optional_permissions, ["clipboardRead"]);
+});
+
+test("only the extension popup can see or change the draft or submit manual jobs", async () => {
+  const { send, manual, ports, session } = setup();
+  for (const op of ["get", "submit", "cancel", "save", "clear"]) {
+    for (const sender of [frame, { ...popup, id: "another" }, { ...popup, url: popup.url + ".fake" }]) {
+      assert.equal((await send({ type: "manual:" + op, ...draft }, sender)).ok, false);
+    }
+  }
+  assert.deepEqual(session, {});
+  assert.deepEqual((await manual("get")).state, { text: "", target: "auto", status: "idle" });
+  assert.equal(ports.length, 0);
+  const web = send({ ...ask, manual: true });
+  await tick();
+  assert.equal(ports[0].packet.manual, undefined);
+  ports[0].reply(translated);
+  await web;
+});
+
+test("draft changes are ordered, session-only, and never start a translation", async () => {
+  const prefs = { model: "alpha" };
+  const { manual, session, ports } = setup(prefs);
+  const edits = ["A", "A ", "A line.\n第二行。"].map(text => manual("save", { text, target: "zh" }));
+  await Promise.all(edits);
+  const saved = { text: "A line.\n第二行。", target: "zh", status: "idle" };
+  assert.deepEqual(session.manual, saved);
+  assert.deepEqual((await setup(prefs, session).manual("get")).state, saved);
+  assert.deepEqual(prefs, { model: "alpha" });
+  const privateWorker = setup(prefs, session, true);
+  assert.equal((await privateWorker.manual("get")).state.text, "");
+  await privateWorker.manual("save", draft);
+  assert.equal(session.manualPrivate.text, draft.text);
+  assert.deepEqual((await manual("get")).state, saved);
+  await manual("clear");
+  assert.equal(session.manual, undefined);
+  assert.equal(session.manualPrivate.text, draft.text);
+  assert.equal(ports.length, 0);
+});
+
+test("a pending manual job outlives the popup, ignores site settings and resumes without replay", async () => {
+  const { manual, ports, chrome, session } = setup({ model: "alpha", enabled: false });
+  const submitted = await manual("submit", { ...draft, model: "forged" });
+  assert.equal(submitted.state.status, "pending");
+  assert.equal(session.manual.id, submitted.state.id);
+  const [port] = ports;
+  assert.deepEqual(port.packet, { id: port.packet.id, type: "translate", manual: true,
+    text: draft.text, model: "alpha" });
+  assert.equal((await manual("submit", draft)).ok, false);
+  assert.equal((await manual("save", draft)).ok, false);
+  chrome.tabs.onRemoved.emit(2);
+  chrome.storage.onChanged.emit({ enabled: { newValue: false } }, "local");
+  assert.deepEqual(await manual("get"), submitted);
+  port.reply(answer);
+  await tick();
+  const done = { ...submitted.state, status: "done", translation: answer.translation, note: "", language: "en" };
+  assert.deepEqual(session.manual, done);
+  assert.deepEqual((await manual("get")).state, done);
+  assert.equal(port.sent.length, 1);
+  await manual("save", { text: "Next", target: "zh" });
+  assert.deepEqual(session.manual, { text: "Next", target: "zh", status: "idle" });
+});
+
+test("stopping or clearing rejects late replies and never cancels concurrent webpage jobs", async () => {
+  const { manual, send, ports, session } = setup();
+  const web = send(ask);
+  await tick();
+  await manual("submit", draft);
+  const [port] = ports;
+  const [page, first] = port.sent;
+  assert.deepEqual((await manual("cancel")).state, { ...draft, status: "idle" });
+  assert.deepEqual(port.packet, { type: "cancel", id: first.id });
+  await manual("submit", { ...draft, target: "zh" });
+  const second = port.packet;
+  assert.equal(second.target, "zh");
+  await manual("clear");
+  assert.deepEqual(port.packet, { type: "cancel", id: second.id });
+  port.reply(answer, first);
+  port.reply({ ...translated, target: "zh" }, second);
+  port.reply(translated, page);
+  assert.deepEqual(await web, translated);
+  await tick();
+  assert.deepEqual(session, {});
+});
+
+test("manual validation bounds local drafts, translation and invalid settings", async () => {
+  const { manual, ports } = setup();
+  for (const bad of [{text: ""}, {text: "\u0000"}, {text: null}, {text: 1},
+    {text: "🌈".repeat(3001)}, {target: "other"}, {target: []}]) {
+    assert.equal((await manual("submit", { ...draft, ...bad })).ok, false);
+  }
+  assert.equal((await manual("save", { ...draft, text: "a".repeat(6001) })).ok, true);
+  assert.equal((await manual("save", { ...draft, text: "a".repeat(65537) })).ok, false);
+  assert.equal((await setup({ model: 4 }).manual("submit", draft)).ok, false);
+  assert.equal(ports.length, 0);
+});
+
+test("failed session writes do not submit text or block future requests", async () => {
+  const { manual, ports, session, chrome } = setup();
+  const set = chrome.storage.session.set;
+  chrome.storage.session.set = async () => { throw new Error("storage failed"); };
+  assert.equal((await manual("submit", draft)).ok, false);
+  assert.equal(ports.length, 0);
+  chrome.storage.session.set = set;
+  assert.equal((await manual("submit", draft)).state.status, "pending");
+  ports[0].reply(answer);
+  await tick();
+  assert.equal(session.manual.status, "done");
+});
+
+test("clear wins if the reply arrives partway through removing a pending draft", async () => {
+  const { manual, ports, chrome, session } = setup();
+  await manual("submit", draft);
+  const remove = chrome.storage.session.remove;
+  let resume;
+  chrome.storage.session.remove = async key => {
+    await new Promise(resolve => { resume = resolve; });
+    await remove(key);
+  };
+  const clearing = manual("clear");
+  await tick();
+  ports[0].reply(answer);
+  await tick();
+  resume();
+  await clearing;
+  await tick();
+  assert.deepEqual(session, {});
+});
+
+test("manual translation shares the three-job cap and timeout with webpage translations", async () => {
+  const { manual, send, ports, timers } = setup();
+  await manual("submit", draft);
+  const frameJob = n => send({ ...ask, requestId: "request-" + n });
+  const results = [frameJob(1), frameJob(2)];
+  assert.match((await frameJob(3)).error, /多段/);
+  await tick();
+  const [port] = ports;
+  const [job, a, b] = port.sent;
+  timers.keys().next().value();
+  assert.deepEqual(port.packet, { type: "cancel", id: job.id });
+  port.reply(translated, a);
+  port.reply(translated, b);
+  assert.deepEqual(await Promise.all(results), [translated, translated]);
+  await tick();
+  assert.match((await manual("get")).state.error, /超时/);
+});
+
+test("interrupted, disconnected and wrong-direction requests allow explicit retries", async () => {
+  const { manual, ports, session } = setup({}, { manual: { ...draft, status: "pending", id: "old" } });
+  assert.match((await manual("get")).state.error, /中断/);
+  assert.equal(ports.length, 0);
+  await manual("submit", { ...draft, target: "zh" });
+  ports[0].reply(answer);
+  await tick();
+  assert.match(session.manual.error, /方向/);
+  await manual("submit", draft);
+  ports[0].onDisconnect.emit();
+  await tick();
+  assert.equal(session.manual.status, "error");
+  assert.deepEqual(session.manual.text, draft.text);
+  await manual("submit", draft);
+  ports[1].reply(answer);
+  await tick();
+  assert.equal(session.manual.status, "done");
+});
 
 test("install and shortcut target existing tabs without requesting a translation", async () => {
   const { chrome, injections, messages, ports } = setup();

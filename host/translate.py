@@ -34,7 +34,7 @@ CANDIDATES = (
     '/opt/homebrew/bin/codex', '/usr/local/bin/codex',
 )
 LOGIN_ERROR = '请先在本机用 ChatGPT 账号登录 Codex，再重试。'
-INVALID = '请选中中文、英文或中英混合的文字。'
+INVALID = '请输入或选中中文、英文或中英混合的文字。'
 # Match the selection filter in extension/content.js, including supplementary Han.
 HAN = re.compile(r'[〇\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f\U00030000-\U0003347f]')
 LATIN = re.compile(r'[A-Za-zＡ-Ｚａ-ｚ]')
@@ -86,7 +86,9 @@ def validate(request):
     if request in ({'type': 'status'}, {'type': 'models'}):
         return None
     if (request.get('type') != 'translate' or 'text' not in request or
-            set(request) - {'type', 'text', 'model', 'target'}):
+            set(request) - {'type', 'text', 'model', 'target', 'manual'}):
+        raise UserError(INVALID)
+    if 'manual' in request and request['manual'] is not True:
         raise UserError(INVALID)
     if 'model' in request and not valid_id(request['model']):
         raise UserError(INVALID)
@@ -97,18 +99,20 @@ def validate(request):
         raise UserError(INVALID)
     try:
         if len(value.encode('utf-16-le')) > MAX_CHARS * 2:
-            raise UserError('一次最多翻译 6,000 个字符，请缩短选区。')
+            raise UserError('一次最多翻译 6,000 个字符，请缩短原文。')
     except UnicodeError:
         raise UserError(INVALID) from None
     return value.strip()
 
 
-def target_for(text, requested=None):
-    """Use the same turn for deciding mixed-language direction and translating."""
+def target_for(text, requested=None, *, manual=False):
+    """Only toolbar input and mixed selections allow an explicit target."""
     han, latin = HAN.search(text), LATIN.search(text)
-    if han and latin:
-        return requested  # No override on the first click. Codex decides from context.
-    if requested is not None or not (han or latin):
+    if not (han or latin):
+        raise UserError(INVALID)
+    if (han and latin) or (manual and requested is not None):
+        return requested  # None leaves the mixed-language decision to Codex.
+    if requested is not None:
         raise UserError(INVALID)
     return 'en' if han else 'zh'
 
@@ -302,7 +306,9 @@ class Service:
 
     def handle(self, request, cancel):
         text = validate(request)
-        target = target_for(text, request.get('target')) if text is not None else None
+        target = None
+        if text is not None:
+            target = target_for(text, request.get('target'), manual=request.get('manual', False))
         path = codex_path()
         check_login(path)
         if request['type'] == 'status':

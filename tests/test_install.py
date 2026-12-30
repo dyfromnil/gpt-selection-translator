@@ -133,6 +133,12 @@ esac
             if choice:
                 request['target'] = choice
             self.assertEqual(doctor.exchange(reg, request)['target'], choice or 'zh')
+        for text, target in [('Hello', 'en'), ('測試', 'zh')]:
+            request = {'type': 'translate', 'text': text, 'target': target,
+                       'model': 'second', 'manual': True}
+            result = doctor.exchange(reg, request)
+            self.assertEqual((result['model'], result['target']), ('second', target))
+            self.assertNotIn('manual', result)
 
     def test_bilingual_diagnostics(self):
         en = {'target': 'en', 'translation': 'Good morning.'}

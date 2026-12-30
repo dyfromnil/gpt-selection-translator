@@ -14,6 +14,9 @@ const cancelled = "已取消翻译。";
 const invalidModel = "模型设置无效，请在扩展弹窗中重新选择。";
 const nonempty = value => typeof value === "string" && value.trim().length > 0;
 const validTarget = value => value === "en" || value === "zh";
+const manualKey = chrome.extension?.inIncognitoContext ? "manualPrivate" : "manual";
+const emptyDraft = () => ({ text: "", target: "auto", status: "idle" });
+const tooLong = "每次最多翻译 6000 个字符，请分段翻译。";
 
 function webURL(value) {
   try {
@@ -131,12 +134,107 @@ function callHelper(packet, signal) {
   });
 }
 
+// Only the worker writes the one session draft. Serialize edits, cancellation
+// and completion, but never make opening the popup wait for a translation.
+let draftQueue = Promise.resolve();
+function inDraftOrder(work) {
+  const run = draftQueue.then(work);
+  draftQueue = run.then(() => {}, () => {});
+  return run;
+}
+
+async function saveDraft(state) {
+  await chrome.storage.session.set({ [manualKey]: state });
+  return { ok: true, state };
+}
+
+async function currentDraft() {
+  const stored = await chrome.storage.session.get(manualKey);
+  return stored[manualKey] ?? emptyDraft();
+}
+
+function stopManual() {
+  const job = requests.get(manualKey);
+  requests.delete(manualKey);
+  job?.controller.abort();
+}
+
+async function finishManual(job, draft, result) {
+  // A cleared, cancelled or superseded job must never resurrect old text.
+  if (requests.get(manualKey) !== job) return;
+  requests.delete(manualKey);
+  if (!result.ok) return saveDraft({ ...draft, status: "error", error: result.error });
+  if (!validTarget(result.target) || (draft.target !== "auto" && draft.target !== result.target)) {
+    return saveDraft({ ...draft, status: "error", error: "翻译方向不符，请检查本机助手版本后重试。" });
+  }
+  return saveDraft({
+    ...draft, status: "done", language: result.target,
+    translation: result.translation, note: result.note,
+  });
+}
+
+async function manualRequest({ type, text, target }) {
+  if (type === "manual:clear") {
+    await chrome.storage.session.remove(manualKey);
+    stopManual();
+    return { ok: true, state: emptyDraft() };
+  }
+  if (type === "manual:get" || type === "manual:cancel") {
+    const state = await currentDraft();
+    if (state.status !== "pending") return { ok: true, state };
+    if (type === "manual:cancel") {
+      stopManual();
+      return saveDraft({ text: state.text, target: state.target, status: "idle" });
+    }
+    // A worker restart loses the port. Never resubmit text without user action.
+    if (requests.get(manualKey)?.id !== state.id) {
+      return saveDraft({ ...state, status: "error", error: "上次翻译已中断，请重新翻译。" });
+    }
+    return { ok: true, state };
+  }
+  if (!["manual:save", "manual:submit"].includes(type) || typeof text !== "string" ||
+      (target !== "auto" && !validTarget(target))) return failure("输入或翻译方向无效。");
+  if (requests.has(manualKey)) return failure("正在翻译，请稍候或先停止。");
+  if (type === "manual:save") {
+    if (text.length > 65536) return failure("文字过长，无法暂存，请分段输入。");
+    return saveDraft({ text, target, status: "idle" });
+  }
+  if (text.length > 6000) return failure(tooLong);
+  if (!text.trim() || text.includes("\u0000")) return failure("请输入要翻译的文字。");
+  const { model } = await chrome.storage.local.get({ model: null });
+  if (model !== null && !nonempty(model)) return failure(invalidModel);
+  const job = { controller: new AbortController(), id: crypto.randomUUID() };
+  const draft = { text, target, status: "pending", id: job.id };
+  const packet = { type: "translate", text, manual: true };
+  if (model) packet.model = model;
+  if (target !== "auto") packet.target = target;
+  // Reserve a slot before the storage write, sharing the native concurrency limit.
+  if (requests.size >= MAX_TRANSLATIONS) return failure("正在翻译多段文字，请稍后重试。");
+  requests.set(manualKey, job);
+  try {
+    await saveDraft(draft);
+  } catch (error) {
+    requests.delete(manualKey);
+    throw error;
+  }
+  // The port and completion handler belong to the worker, not the popup.
+  callHelper(packet, job.controller.signal)
+    .catch(() => failure(unavailable))
+    .then(result => inDraftOrder(() => finishManual(job, draft, result)))
+    .catch(() => { /* A failed session write is recovered by manual:get. */ });
+  return { ok: true, state: draft };
+}
+
 async function handleMessage(message, sender) {
   if (sender.id !== chrome.runtime.id || !message) return failure("无效的请求来源。");
   const { type } = message;
-  if (type === "status" || type === "models") {
+  const manual = typeof type === "string" && type.startsWith("manual:");
+  if (manual || type === "status" || type === "models") {
     const popup = chrome.runtime.getManifest().action.default_popup;
-    if (sender.url !== chrome.runtime.getURL(popup)) return failure("请在扩展弹窗中检查连接。");
+    if (sender.url !== chrome.runtime.getURL(popup)) {
+      return failure(manual ? "请在扩展弹窗中输入翻译。" : "请在扩展弹窗中检查连接。");
+    }
+    if (manual) return inDraftOrder(() => manualRequest(message));
     if (!checks.has(type)) {
       checks.set(type, callHelper({ type }).finally(() => checks.delete(type)));
     }
@@ -164,7 +262,7 @@ async function handleMessage(message, sender) {
   if (message.type !== "translate" || typeof text !== "string" || !text.trim()) {
     return failure("请先选中要翻译的文字。");
   }
-  if (text.length > 6000) return failure("每次最多翻译 6000 个字符，请分段选择。");
+  if (text.length > 6000) return failure(tooLong);
   if (target !== undefined && !validTarget(target)) return failure("翻译方向无效，请重试。");
   if (requests.has(key)) return failure("这段文字正在翻译中。");
   if (requests.size >= MAX_TRANSLATIONS) return failure("正在翻译多段文字，请稍后重试。");
@@ -197,7 +295,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 
 function cancelTab(tabId) {
   for (const job of requests.values()) {
-    if (job.tabId === tabId) job.controller.abort();
+    if (job.tabId !== undefined && job.tabId === tabId) job.controller.abort();
   }
 }
 
@@ -209,6 +307,7 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
   for (const job of requests.values()) {
+    if (job.tabId === undefined) continue;
     if (changes.enabled?.newValue === false || changes.disabledSites?.newValue?.includes(job.hostname)) {
       job.controller.abort();
     }
