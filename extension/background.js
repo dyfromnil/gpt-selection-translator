@@ -15,7 +15,7 @@ const invalidModel = "模型设置无效，请在扩展弹窗中重新选择。"
 const nonempty = value => typeof value === "string" && value.trim().length > 0;
 const validTarget = value => value === "en" || value === "zh";
 const manualKey = chrome.extension?.inIncognitoContext ? "manualPrivate" : "manual";
-const emptyDraft = () => ({ text: "", target: "auto", status: "idle" });
+const emptyDraft = (target = "auto") => ({ text: "", target, status: "idle" });
 const tooLong = "每次最多翻译 6000 个字符，请分段翻译。";
 
 function webURL(value) {
@@ -175,9 +175,13 @@ async function finishManual(job, draft, result) {
 
 async function manualRequest({ type, text, target }) {
   if (type === "manual:clear") {
-    await chrome.storage.session.remove(manualKey);
+    if (target === undefined) target = (await currentDraft()).target;
+    if (target !== "auto" && !validTarget(target)) return failure("翻译方向无效。");
+    const state = emptyDraft(target);
+    if (target === "auto") await chrome.storage.session.remove(manualKey);
+    else await saveDraft(state);
     stopManual();
-    return { ok: true, state: emptyDraft() };
+    return { ok: true, state };
   }
   if (type === "manual:get" || type === "manual:cancel") {
     const state = await currentDraft();

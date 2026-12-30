@@ -3,7 +3,7 @@
   "minimum_chrome_version": "114",
   "name": "GPT 划词翻译",
   "short_name": "划词翻译",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "选中网页文字就地翻译，或打开工具栏输入和粘贴文字。通过本机 Codex 中英互译，支持自动判断方向和手动选择模型。",
   "incognito": "split",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2URbsLse9N5a86Vfo7xDsW9/Mdf1ZEAMagKZ/koCQEnnkhe8/2EkIJapw0MdVGk0WFO44I158bobwAn28G1K0rWnOupt9+51Ky1dBYgDXzaw+ZEwENSt+YykqSjf+ec72E2ctB8mGtEUbADl6X2cL7Jo84hNdDXD3Ik1gMXt6kcSaqy/cQ2Iu7hGWfTQF0M5vHKSOxsh+TaXRM4hd5h/8tWn2O6gr5bQOjcK+qLQfAJNQ5fefWUhybuzPX8e+Qs7RWDlBZX3do+/nul7XL7buIsAnF8I1aE6Xf9pHl4opsIagRbIuOilVT8pe2czQROESBZo+3vFVf+tTaOjA+MC0wIDAQAB",

@@ -117,9 +117,33 @@ test("draft changes are ordered, session-only, and never start a translation", a
   assert.equal(session.manualPrivate.text, draft.text);
   assert.deepEqual((await manual("get")).state, saved);
   await manual("clear");
-  assert.equal(session.manual, undefined);
+  assert.deepEqual(session.manual, { text: "", target: "zh", status: "idle" });
   assert.equal(session.manualPrivate.text, draft.text);
   assert.equal(ports.length, 0);
+});
+
+test("clear drops all translation data and keeps just the selected direction across worker restarts", async () => {
+  for (const target of ["auto", "zh", "en"]) {
+    const session = { manual: {
+      text: "test", target, status: "done", language: "zh", translation: "测试", note: "note", id: "old",
+    } };
+    const { manual, ports } = setup({}, session);
+    const expected = { text: "", target, status: "idle" };
+    assert.deepEqual(await manual("clear", { target }), { ok: true, state: expected });
+    assert.deepEqual(session, target === "auto" ? {} : { manual: expected });
+    assert.deepEqual((await setup({}, session).manual("get")).state, expected);
+    assert.equal(ports.length, 0);
+  }
+});
+
+test("clear uses the visible direction even if the latest draft could not be saved", async () => {
+  const { manual, session } = setup();
+  await manual("save", draft);
+  assert.equal((await manual("save", { target: "en", text: "a".repeat(65537) })).ok, false);
+  assert.equal((await manual("clear", { target: "other" })).ok, false);
+  assert.equal(session.manual.text, draft.text);
+  await manual("clear", { target: "en" });
+  assert.deepEqual(session.manual, { text: "", target: "en", status: "idle" });
 });
 
 test("a pending manual job outlives the popup, ignores site settings and resumes without replay", async () => {
@@ -164,7 +188,7 @@ test("stopping or clearing rejects late replies and never cancels concurrent web
   port.reply(translated, page);
   assert.deepEqual(await web, translated);
   await tick();
-  assert.deepEqual(session, {});
+  assert.deepEqual(session, { manual: { text: "", target: "zh", status: "idle" } });
 });
 
 test("manual validation bounds local drafts, translation and invalid settings", async () => {

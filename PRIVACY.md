@@ -23,9 +23,9 @@
 
 扩展后台（Service Worker）通过 [Chrome 会话存储](https://developer.chrome.com/docs/extensions/reference/api/storage) 在内存中暂存一份当前输入，包括尚未提交的草稿、翻译方向、请求状态和对应的结果或错误。网页划词内容不会写入这份暂存。扩展不建立翻译历史。
 
-关闭弹窗会保留当前内容。编辑原文会替换旧内容，点「停止」仍会保留输入，点「清空」可以移除当前暂存。重启浏览器或在 Chrome 中停用、重新加载、更新扩展都会清空暂存。
+关闭弹窗会保留当前内容。编辑原文会替换旧内容，点「停止」仍会保留输入。点「清空」会移除原文、译文和相关注释等内容，只保留当前翻译方向。重启浏览器或在 Chrome 中停用、重新加载、更新扩展都会清空暂存。
 
-如果你在 Chrome 中允许扩展在无痕模式运行，扩展通过[分离模式](https://developer.chrome.com/docs/extensions/reference/manifest/incognito) 将普通窗口和无痕窗口的输入翻译分别暂存。两者共用本机模型选择和网站开关。关闭无痕窗口不保证立即清除暂存。如需移除，请先在对应窗口中点「清空」。
+如果你在 Chrome 中允许扩展在无痕模式运行，扩展通过[分离模式](https://developer.chrome.com/docs/extensions/reference/manifest/incognito) 将普通窗口和无痕窗口的输入翻译分别暂存。两者共用本机模型选择和网站开关。关闭无痕窗口不保证立即清除暂存。如需移除原文和译文，请先在对应窗口中点「清空」。
 
 ## 保留与移除
 

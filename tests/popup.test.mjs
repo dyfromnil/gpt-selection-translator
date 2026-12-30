@@ -92,7 +92,7 @@ async function popup(prefs = {}, reply = catalog, options = {}) {
           case "manual:save": return update({ text, target, status: "idle" });
           case "manual:submit": return update({ text, target, status: "pending", id: String(++seq) });
           case "manual:cancel": return update({ text: session[key].text, target: session[key].target, status: "idle" });
-          case "manual:clear": return update(undefined);
+          case "manual:clear": return update(target === "auto" ? undefined : { ...empty(), target });
           default: throw new Error("unknown command");
         }
       },
@@ -294,22 +294,79 @@ test("reopen while pending, display and copy plain text, resubmit and stop witho
   assert.ok(ui.progress.hidden && ui.output.hidden);
 });
 
-test("clear resets the language, discards late responses and remains cleared when reopened", async () => {
+test("clear is disabled without content in every direction, including after deleting the last character", async () => {
+  const ui = await popup();
+  assert.ok(ui.clear.disabled);
+  for (const target of ["zh", "en", "auto"]) {
+    await ui.choose(target);
+    assert.ok(ui.clear.disabled, target);
+    await ui.type("A");
+    assert.equal(ui.clear.disabled, false);
+    await ui.type("");
+    assert.ok(ui.clear.disabled && ui[target].checked);
+  }
+});
+
+test("clearing a result keeps the direction immediately and on reopen, without keeping text or notes", async () => {
+  for (const target of ["auto", "zh", "en"]) {
+    const session = {};
+    const ui = await popup({}, catalog, { session });
+    await ui.choose(target);
+    await ui.type("mixed 中文");
+    await ui.translate.fire("click");
+    ui.finish({ language: target === "en" ? "en" : "zh", note: "注释" });
+    assert.ok(!ui.clear.disabled && !ui.output.hidden);
+    const clearing = ui.clear.fire("click");
+    assert.ok(ui[target].checked && ui.clear.disabled);
+    assert.equal(ui.source.value, "");
+    await clearing;
+    assert.deepEqual(ui.requests.at(-1), { type: "manual:clear", target });
+    const restored = await popup({}, catalog, { session });
+    for (const panel of [ui, restored]) {
+      assert.ok(panel[target].checked && panel.clear.disabled && panel.output.hidden);
+      assert.equal(panel.source.value, "");
+      assert.equal(panel.result.textContent, "");
+      assert.equal(panel.note.textContent, "");
+    }
+  }
+});
+
+test("clear preserves the pending direction and discards late responses", async () => {
   const session = {};
   const ui = await popup({}, catalog, { session });
   await ui.type("mixed 中文");
   await ui.choose("zh");
   await ui.translate.fire("click");
   const old = session.manual;
-  await ui.clear.fire("click");
+  assert.equal(ui.clear.disabled, false);
+  const clearing = ui.clear.fire("click");
+  assert.ok(ui.zh.checked && ui.clear.disabled);
+  await clearing;
   assert.equal(ui.source.value, "");
-  assert.ok(ui.auto.checked && ui.output.hidden && ui.progress.hidden);
-  assert.deepEqual(ui.requests.at(-1), { type: "manual:clear" });
+  assert.ok(ui.zh.checked && ui.output.hidden && ui.progress.hidden);
+  assert.deepEqual(ui.requests.at(-1), { type: "manual:clear", target: "zh" });
   const restored = await popup({}, catalog, { session });
   assert.equal(restored.source.value, "");
+  assert.ok(restored.zh.checked && restored.clear.disabled);
   ui.update({ ...old, status: "done", language: "zh", translation: "旧的" });
-  assert.ok(ui.output.hidden);
+  assert.ok(ui.output.hidden && ui.zh.checked && ui.clear.disabled);
   assert.equal(ui.source.value, "");
+});
+
+test("an older worker resetting the direction on clear gets an empty draft with the chosen direction", async () => {
+  const session = {};
+  const intercept = { "manual:clear": (_, update) => update(undefined) };
+  const ui = await popup({}, catalog, { session, intercept });
+  await ui.choose("en");
+  await ui.type("中文");
+  await ui.clear.fire("click");
+  assert.deepEqual(ui.requests.slice(-2), [
+    { type: "manual:clear", target: "en" },
+    { type: "manual:save", text: "", target: "en" },
+  ]);
+  const restored = await popup({}, catalog, { session });
+  assert.ok(ui.en.checked && restored.en.checked && restored.clear.disabled);
+  assert.equal(restored.source.value, "");
 });
 
 test("regular and private session updates stay isolated and a completed translation restores on open", async () => {

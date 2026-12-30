@@ -13,7 +13,7 @@ const sessionKey = chrome.extension?.inIncognitoContext ? "manualPrivate" : "man
 const mac = navigator.platform.startsWith("Mac");
 const limit = 6000;
 const reloadMessage = "请在 Chrome 扩展程序页找到「GPT 划词翻译」，点「重新加载」。";
-const emptyDraft = () => ({ text: "", target: "auto", status: "idle" });
+const emptyDraft = (target = "auto") => ({ text: "", target, status: "idle" });
 let draft = emptyDraft();
 let operation;
 let restored = false;
@@ -198,7 +198,7 @@ function updateControls() {
   source.readOnly = pending;
   byId("direction").disabled = pending;
   paste.disabled = pending || pasting || !restored;
-  clear.disabled = operation?.action === "clear" || (!draft.text && draft.target === "auto" && !pending);
+  clear.disabled = !draft.text && !draft.translation;
   model.disabled = pending || savingModel || !catalog;
   stop.hidden = !pending;
   stop.disabled = operation?.action === "cancel";
@@ -244,12 +244,18 @@ async function manual(action) {
     message.target = directions.find(control => control.checked).value;
     render({ text: message.text, target: message.target, status: action === "save" ? "idle" : "pending" });
   } else if (action === "clear") {
-    render(emptyDraft());
+    message.target = draft.target;
+    render(emptyDraft(message.target));
   } else {
     updateControls();
   }
   try {
-    const reply = await chrome.runtime.sendMessage(message);
+    let reply = await chrome.runtime.sendMessage(message);
+    // An in-place update can pair this popup with the 1.4.0 worker until reload.
+    if (operation === current && action === "clear" && message.target !== "auto" &&
+        reply?.ok && reply.state?.target === "auto") {
+      reply = await chrome.runtime.sendMessage({ type: "manual:save", text: "", target: message.target });
+    }
     if (operation !== current) return;
     if (!reply?.ok || !reply.state) {
       if (reply?.error === "当前页面不支持翻译。") throw new Error(reloadMessage);
